@@ -453,7 +453,7 @@ const restore_terminals = (workspace_root) => {
         // in a subfolder made the server take it for a stale one and end it, job and all
         return saved
             .filter((t) => t && typeof t.tid === "string")
-            .map((t) => ({ tid: t.tid, label: t.label ?? "Terminal", ...(typeof t.cwd === "string" ? { cwd: t.cwd } : {}), ...(typeof t.notebook_env === "string" ? { notebook_env: t.notebook_env } : {}) }))
+            .map((t) => ({ tid: t.tid, label: t.label ?? "Terminal", ...(typeof t.cwd === "string" ? { cwd: t.cwd } : {}), ...(typeof t.notebook_env === "string" ? { notebook_env: t.notebook_env } : {}), ...(typeof t.agent === "string" ? { agent: t.agent } : {}) }))
     } catch {
         return []
     }
@@ -501,7 +501,7 @@ const save_terminals = (workspace_root, terminals) => {
         const parsed = JSON.parse(store.get(TERMINALS_KEY) ?? "{}")
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) all = parsed
     } catch {}
-    all[workspace_root] = terminals.map((t) => ({ tid: t.tid, label: t.label, ...(t.cwd ? { cwd: t.cwd } : {}), ...(t.notebook_env ? { notebook_env: t.notebook_env } : {}) }))
+    all[workspace_root] = terminals.map((t) => ({ tid: t.tid, label: t.label, ...(t.cwd ? { cwd: t.cwd } : {}), ...(t.notebook_env ? { notebook_env: t.notebook_env } : {}), ...(t.agent ? { agent: t.agent } : {}) }))
     store.set(TERMINALS_KEY, JSON.stringify(all))
 }
 
@@ -1302,7 +1302,7 @@ const terminal_theme_for = (scheme) => {
           }
 }
 
-const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, on_exit }) => {
+const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, agent, on_exit, on_ui }) => {
     const node_ref = useRef(null)
     // "lost": the connection dropped and is being re-made; "failed": it could not be.
     // "unloaded": the terminal's own code could not be fetched from the server.
@@ -1310,6 +1310,8 @@ const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, on_exit }
     const [load_try, set_load_try] = useState(0)
     const reconnect_ref = useRef(/** @type {(() => void)?} */ (null))
     const on_exit_ref = useRef(on_exit)
+    const on_ui_ref = useRef(on_ui)
+    on_ui_ref.current = on_ui
     on_exit_ref.current = on_exit
     const started = useRef(false)
     const fit_ref = useRef(null)
@@ -1626,11 +1628,14 @@ const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, on_exit }
                 // A notebook-environment terminal (issue #29): the server types `julia --project=<env>`
                 // into the shell it spawns for this tid — only on spawn, so reattaching never repeats it.
                 const env_param = notebook_env ? `&notebook_env=${encodeURIComponent(notebook_env)}` : ""
+                // A terminal that starts with an agent: the server types `station <agent>` into the new
+                // shell (one of a fixed set of names; never shell text from here), and only on spawn.
+                const agent_param = agent ? `&agent=${encodeURIComponent(agent)}` : ""
                 // Relative to this page: under a hub's /w/<id>/ the terminal is the hub's, at that prefix.
                 // which workspace's terminal this is: the server lists a workspace's own to its pages
                 const root_param = root ? `&root=${encodeURIComponent(root)}` : ""
                 const attach_param = unborn_terminals.has(tid) ? "" : "&attach=1"
-                const terminal_url = new URL(`./terminal?tid=${tid}${cwd_param}${root_param}${size_param}${env_param}${attach_param}`, window.location.href)
+                const terminal_url = new URL(`./terminal?tid=${tid}${cwd_param}${root_param}${size_param}${env_param}${agent_param}${attach_param}`, window.location.href)
                 terminal_url.protocol = `${proto}:`
                 const sock = new WebSocket(terminal_url.href)
                 socket = sock
@@ -1654,6 +1659,9 @@ const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, on_exit }
                         meta = JSON.parse(e.data)
                     } catch {}
                     if (meta == null) return
+                    // Something in this terminal asked for the page to show a file (`station open`):
+                    // it is about the page, not the terminal's screen.
+                    if (meta.ui != null) return void on_ui_ref.current?.(meta.ui, tid)
                     if (meta.exited || meta.failed) {
                         exited = meta.exited === true
                         failed = meta.failed === true
@@ -2338,7 +2346,7 @@ const Land = () => {
     /** Open a new terminal tab. `notebook_env` (a notebook id) makes it a notebook-environment
      *  terminal: the shell starts by activating that notebook's package environment (issue #29). */
     const new_terminal = useCallback(
-        (/** @type {{label?: String, notebook_env?: String, cwd?: String}} */ opts = {}) => {
+        (/** @type {{label?: String, notebook_env?: String, cwd?: String, agent?: String}} */ opts = {}) => {
             if (workspace?.root == null || terminals_workspace.current !== workspace.root) return
             terminal_seq.current += 1
             const tid = "term-" + Math.random().toString(36).slice(2, 12)
@@ -2346,6 +2354,7 @@ const Land = () => {
             unborn_terminals.add(tid)
             const entry = { tid, label: opts.label ?? `Terminal ${terminal_seq.current}` }
             if (opts.notebook_env) entry.notebook_env = opts.notebook_env
+            if (opts.agent) entry.agent = opts.agent
             if (opts.cwd) entry.cwd = opts.cwd
             if (terminal_dock === "tab") set_active("__terminal__")
             set_terminals((ts) => [...ts, entry])
@@ -3005,6 +3014,37 @@ const Land = () => {
         [terminal_dock]
     )
     // The places are a choice, not a cycle: pick one from a menu under the button.
+    // The agents a terminal can start with, as the server that owns the terminals names them (none
+    // where it cannot start one). The page only ever sends back one of these ids.
+    const [agents, set_agents] = useState(/** @type {Array<{id: String, name: String}>} */ ([]))
+    useEffect(() => {
+        get_json("./api/v1/agents")
+            .then((r) => set_agents(Array.isArray(r?.agents) ? r.agents : []))
+            .catch(() => {})
+    }, [])
+    const agent_menu = useCallback(
+        (anchor) => {
+            const box = anchor.getBoundingClientRect()
+            open_menu(box.left, box.bottom + 4, [
+                ...agents.map((a) => ({ label: a.name, icon: "i-agent", run: () => new_terminal({ label: a.name, agent: a.id }) })),
+                "-",
+                { label: "Terminal", icon: "i-terminal", run: () => new_terminal() },
+            ])
+        },
+        [agents, new_terminal]
+    )
+    // `station open <file>` in a terminal: that file, in front, as a tab of this page.
+    const on_terminal_ui = useCallback(
+        (ui) => {
+            const open = ui?.open
+            if (open == null || typeof open.path !== "string") return
+            if (open.kind === "notebook" && typeof open.id === "string") add_tab(open.id, open.path)
+            else add_tab(`file:${open.path}`, open.path, "file")
+            refresh()
+        },
+        [add_tab, refresh]
+    )
+
     const dock_menu = useCallback(
         (anchor) => {
             const box = anchor.getBoundingClientRect()
@@ -3077,7 +3117,7 @@ const Land = () => {
                             onClick=${() => set_active_terminal(t.tid)}
                             onDblClick=${() => rename_terminal(t)}
                         >
-                            <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg><span class="tab-name">${t.label}</span>
+                            <svg class="ico" aria-hidden="true"><use href=${t.agent ? "#i-agent" : "#i-terminal"} /></svg><span class="tab-name">${t.label}</span>
                         </button>
                         <button class="close" title="Close this terminal and end its shell" aria-label=${`Close ${t.label}`} onClick=${() => ask_close_terminal(t)}>
                             <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
@@ -3087,6 +3127,17 @@ const Land = () => {
                 <button class="icon-button new-terminal-tab" title="New terminal" aria-label="New terminal" onClick=${() => new_terminal()}>
                     <svg class="ico" aria-hidden="true"><use href="#i-add" /></svg>
                 </button>
+                ${agents.length === 0
+                    ? null
+                    : html`<button
+                          class="icon-button new-agent-tab"
+                          title="A terminal that starts with an agent, which is told where it is"
+                          aria-label="New terminal with an agent"
+                          aria-haspopup="menu"
+                          onClick=${(e) => agent_menu(e.currentTarget)}
+                      >
+                          <svg class="ico" aria-hidden="true"><use href="#i-agent" /></svg>
+                      </button>`}
             </div>
             <div class="panel-actions">
                 <button
@@ -3115,7 +3166,9 @@ const Land = () => {
                         visible=${shown && t.tid === active_terminal}
                         scheme=${terminal_scheme}
                         notebook_env=${t.notebook_env}
+                        agent=${t.agent}
                         on_exit=${on_terminal_exit}
+                        on_ui=${on_terminal_ui}
                     />
                 </div>`
             )}

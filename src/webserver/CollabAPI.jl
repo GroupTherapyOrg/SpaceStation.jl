@@ -1286,4 +1286,80 @@ function register_collab_api!(router, session::ServerSession)
     end
     # answered by the process that owns the terminals (in a hub: the hub itself), like `close` above
     HTTP.register!(router, "GET", "/api/v1/terminal/running", serve_api_terminal_running)
+
+    # The agents a terminal can be started with (`/terminal?agent=<id>`), for the page's menu.
+    function serve_api_agents(request::HTTP.Request)
+        available = ensure_agent_tools() !== nothing
+        HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"],
+            _json(Pair["agents" => [Pair["id" => id, "name" => name] for (id, name) in (available ? TERMINAL_AGENTS : Pair{String,String}[])]]) * "\n")
+    end
+    HTTP.register!(router, "GET", "/api/v1/agents", serve_api_agents)
+
+    # `station open <file>` and `station new <notebook.jl>`, from a terminal: put that file in front
+    # of the person, as a tab in the page that terminal is in. Two steps, by the two that can do them:
+    # the workspace's own server opens the notebook (or says that it is another kind of file), and
+    # this one, which owns the terminal, tells the pages that show it. The page is told over the
+    # terminal's own connection, so the tab is there at once, in that page and no other.
+    function serve_api_agent_open(request::HTTP.Request)
+        query = HTTP.queryparams(HTTP.URI(request.target))
+        tid = get(query, "tid", "")
+        haskey(query, "path") || return _api_error(400, "pass ?path=/abs/file", true)
+        t = lock(() -> get(COLLAB_TERMINALS, tid, nothing), COLLAB_TERMINALS_LOCK)
+        t === nothing && return _api_error(404, "no such terminal: $(tid)", true)
+        port, secret = _terminal_target(session, isempty(t.root) ? t.cwd : t.root)
+        answer = try
+            HTTP.post("http://127.0.0.1:$(port)/api/v1/ui/open";
+                query=Dict("path" => query["path"], "new" => get(query, "new", "0"), "secret" => secret),
+                connect_timeout=4, readtimeout=120, retry=false, status_exception=false)
+        catch e
+            return _api_error(503, "the workspace's server does not answer: $(sprint(showerror, e))", true)
+        end
+        body = strip(String(answer.body))
+        answer.status == 200 || return HTTP.Response(answer.status, ["Content-Type" => "text/plain; charset=utf-8"], body * "\n")
+        told = lock(t.lock) do
+            n = 0
+            for client in collect(t.clients)
+                try
+                    HTTP.WebSockets.send(client, """{"ui":{"open":$(body)}}""")
+                    n += 1
+                catch
+                end
+            end
+            n
+        end
+        kind = something(match(r"\"kind\":\"(\w+)\"", body), (; captures=["file"])).captures[1]
+        where_ = told > 0 ? "and showing in the browser" : "(no browser has this terminal open: nothing to show it in)"
+        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], "$(kind == "notebook" ? "notebook" : "file") open: $(query["path"]) $(where_)\n")
+    end
+    HTTP.register!(router, "POST", "/api/v1/agent/open", serve_api_agent_open)
+
+    # The workspace server's half of the above: open the notebook at `path` (made first, with
+    # `new=1`), or say that the file is not a notebook. `{"kind": "notebook", "id": …, "path": …}`.
+    function serve_api_ui_open(request::HTTP.Request)
+        query = HTTP.queryparams(HTTP.URI(request.target))
+        haskey(query, "path") || return _api_error(400, "pass ?path=/abs/file", true)
+        path = tamepath(query["path"])
+        if get(query, "new", "0") == "1"
+            endswith(path, ".jl") || return _api_error(400, "a notebook's name ends in .jl: $(basename(path))", true)
+            ispath(path) && return _api_error(409, "there is already a file at $(path) (open it with `station open`)", true)
+            isdir(dirname(path)) || return _api_error(400, "no such folder: $(dirname(path))", true)
+            try
+                save_notebook(emptynotebook(path))
+            catch e
+                return _api_error(500, "could not make the notebook: $(sprint(showerror, e))", true)
+            end
+        end
+        isfile(path) || return _api_error(404, "no such file: $(path)", true)
+        if !_is_pluto_notebook_file(path)
+            return HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"], _json(Pair["kind" => "file", "path" => path]) * "\n")
+        end
+        notebook = try
+            SessionActions.open(session, path; run_async=true)
+        catch e
+            e isa SessionActions.NotebookIsRunningException || return _api_error(422, "this notebook does not load: $(sprint(showerror, e))\nIts layout is described by `station guide notebook`.", true)
+            e.notebook
+        end
+        HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"], _json(Pair["kind" => "notebook", "id" => string(notebook.notebook_id), "path" => path]) * "\n")
+    end
+    HTTP.register!(router, "POST", "/api/v1/ui/open", leaf_only(session, serve_api_ui_open))
 end

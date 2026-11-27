@@ -167,15 +167,29 @@ function _child_notebook_env_command(session::ServerSession, cwd::AbstractString
     end
 end
 
-function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=24, cols::Int=80)
+function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=24, cols::Int=80, tid::String="")
     # Make this terminal "just work" for any CLI coding agent: the live server's port + secret
     # so tools target the right session without discovery, and the apps bin (where `pluto-collab`
     # was installed) prepended to PATH defensively.
     port, secret = _terminal_target(session, dir)
-    banner = string(
+    # `station` and what it tells an agent (AgentSurface.jl). Its directory goes on PATH; the name is
+    # not one anything else has, so it is found wherever a login shell's profile leaves the directory.
+    tools = ensure_agent_tools()
+    banner = tools === nothing ? string(
         "\e[1m🟢🟣🔴 SpaceStation live session\e[0m — notebooks in this folder are collaborative.\r\n",
         "Edit a notebook .jl and its cells go stale in the browser; run exactly what changed:\r\n",
         "  \e[36mpluto-collab status <nb.jl>\e[0m   ·   \e[36mpluto-collab run <nb.jl> --stale\e[0m\r\n\r\n",
+    ) : string(
+        "\e[1m🟢🟣🔴 SpaceStation\e[0m — the notebooks of this folder are live in your browser.\r\n",
+        "An agent that knows its way here:  \e[36mstation claude\e[0m  ·  \e[36mstation codex\e[0m  ·  \e[36mstation gemini\e[0m\r\n",
+        "Any other agent: tell it to run  \e[36mstation guide\e[0m\r\n\r\n",
+    )
+    # The process that owns this terminal and the page around it (a hub, or this server itself), and
+    # which terminal this is: how `station open` reaches the browser tab the person is looking at.
+    surface = Dict{String,String}(
+        "SPACESTATION_HUB_PORT" => string(something(session.options.server.port, "")),
+        "SPACESTATION_HUB_SECRET" => session.secret,
+        "SPACESTATION_TERMINAL" => tid,
     )
 
     @static if Sys.iswindows()
@@ -194,6 +208,7 @@ function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=2
             "PLUTOSPACE_WORKSPACE" => dir,
             "PATH" => string(apps_bin_dir(), ";", get(ENV, "PATH", "")),
         )
+        merge!(env, surface)
         shell = _windows_shell_exe()
         if endswith(lowercase(shell), "cmd.exe")
             # cmd: no ANSI banner, just open in the workspace — in UTF-8 (chcp 65001) so tools
@@ -231,8 +246,9 @@ function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=2
             "PLUTOSPACE_PORT" => (port === nothing ? "" : string(port)),
             "PLUTOSPACE_SECRET" => secret,
             "PLUTOSPACE_WORKSPACE" => dir,
-            "PATH" => string(apps_bin_dir(), ":", get(user_env(), "PATH", get(ENV, "PATH", ""))),
+            "PATH" => string((tools === nothing ? "" : tools * ":"), apps_bin_dir(), ":", get(user_env(), "PATH", get(ENV, "PATH", ""))),
         )
+        merge!(env, surface)
         # a login shell, already cd'ed into the workspace, with a banner
         cmd = "cd $(_shquote(dir)) && printf %s $(_shquote(banner)); exec $(_shquote(shell)) -l"
         pty_spawn(["/bin/sh", "-c", cmd]; rows=rows, cols=cols, env=env)
@@ -329,7 +345,7 @@ function _get_or_create_terminal(session::ServerSession, tid::String; requested_
         # shell and starts a new one with the same tid, and we must not let the retired shell's teardown
         # delete the new shell's pasted files.
         paste_dir = joinpath(tempdir(), "spacestation-paste-$(_safe_tid(tid))-$(time_ns())")
-        t = CollabTerminal(_spawn_workspace_shell(session, target; rows=rows, cols=cols), UInt8[], false, Set{Any}(), ReentrantLock(), @async(nothing), target, paste_dir, _terminal_root(root), time())
+        t = CollabTerminal(_spawn_workspace_shell(session, target; rows=rows, cols=cols, tid=tid), UInt8[], false, Set{Any}(), ReentrantLock(), @async(nothing), target, paste_dir, _terminal_root(root), time())
         # A command to run in the NEW shell, typed ahead as keystrokes: the tty queues it until the
         # shell reads, so it lands as if the user had typed it — visible in the scrollback, editable
         # in history, and gone when they exit it — and reattaching (reload, another view) never
@@ -541,6 +557,14 @@ function handle_terminal_websocket(ws, session::ServerSession, query::Dict{Strin
             # command it would type — a loopback request, async, the same answer the page saw.
             run = _child_notebook_env_command(session, cwd, string(uuid))
         end
+    end
+    # `agent=<name>`: a terminal that starts with that agent (`station claude`), which starts it with
+    # what it needs to know about this place in its instructions. As above, the page names one of a
+    # fixed set and never sends shell text; and it is typed, so the person sees how it was started,
+    # can start it the same way by hand, and has their shell back when the agent ends.
+    agent = get(query, "agent", "")
+    if run === nothing && any(==(agent) ∘ first, TERMINAL_AGENTS) && ensure_agent_tools() !== nothing
+        run = "station " * agent
     end
     # `attach=1`: the page is coming back to a terminal it takes to exist (after a reload, a dropped
     # connection, or because the list above named it). When it does not, say that it ended. Starting
