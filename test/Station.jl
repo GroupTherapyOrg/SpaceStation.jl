@@ -66,7 +66,11 @@ end
     end
     withenv("PATH" => fake) do
         claude = Pluto.station_agent_command("claude", String[], brief)
-        @test claude.exec[2:end] == ["--allowedTools", Pluto.STATION_READS, "--append-system-prompt-file", brief]
+        @test claude.exec[2:end] == ["--settings", Pluto.STATION_OUTSIDE, "--allowedTools", Pluto.STATION_READS, "--append-system-prompt-file", brief]
+        # where their Claude Code sandbox is on, `station` runs outside it; it turns no sandbox on, and gives way to settings of theirs
+        @test occursin("\"excludedCommands\":[\"station\",\"station *\"]", Pluto.STATION_OUTSIDE) && !occursin("enabled", Pluto.STATION_OUTSIDE)
+        @test !("--settings" in Pluto.station_agent_command("claude", ["--settings=mine.json"], brief).exec[2:end-1])
+        @test occursin("STATION_OUTSIDE='$(Pluto.STATION_OUTSIDE)'", Pluto.STATION_SCRIPT) && occursin("AGY_READS='$(Pluto.AGY_READS)'", Pluto.STATION_SCRIPT)
         # what it may run unasked reads and shows; what runs code or writes a file is not in it
         @test all(v -> occursin("Bash(station $(v)", Pluto.STATION_READS), ("guide", "context", "check", "status", "output", "open", "show"))
         @test !any(v -> occursin("station $(v)", Pluto.STATION_READS), ("run", "restart", "interrupt", "new", "figure", "claude", "codex"))
@@ -80,7 +84,9 @@ end
         @test told !== nothing && codex.exec[told-1] == "-c" && startswith(codex.exec[told], "developer_instructions=\"You are in a terminal of SpaceStation")
         @test !occursin('\n', codex.exec[told]) && endswith(codex.exec[told], "\"") && codex.exec[end] == "resume"
         agy = Pluto.station_agent_command("agy", ["--model", "m"], joinpath("/somewhere", "agy", "AGENTS.md"))
-        @test agy.exec[2:end] == ["--add-dir", joinpath("/somewhere", "agy"), "--model", "m"]              # the brief, as the AGENTS.md of a folder added for the session
+        @test agy.exec[2:end] == ["--settings", Pluto.AGY_READS, "--add-dir", joinpath("/somewhere", "agy"), "--model", "m"]   # the brief, as the AGENTS.md of a folder added for the session
+        @test !occursin("station run", Pluto.AGY_READS) && !occursin("command(station)\"", Pluto.AGY_READS) && occursin("command(station status)", Pluto.AGY_READS)
+        @test occursin("outside the sandbox from the first try", Pluto.AGENT_BRIEF_AGY) && startswith(Pluto.AGENT_BRIEF_AGY, Pluto.AGENT_BRIEF)
         @test Pluto.station_agent_command("agy", ["models"], brief).exec[2:end] == ["models"]
     end
     withenv("PATH" => mktempdir()) do
@@ -178,7 +184,7 @@ end
             @test sort(readdir(joinpath(dir, "spacestation-agent", "guide"))) == ["commands.md", "index.md", "notebook.md", "pluto.md", "run.md"]
             # the folder an agent is given whole (Antigravity) holds the brief as its AGENTS.md, and nothing else
             @test readdir(joinpath(dir, "spacestation-agent", "agy")) == ["AGENTS.md"]
-            @test read(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md"), String) == Pluto.AGENT_BRIEF
+            @test read(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md"), String) == Pluto.AGENT_BRIEF_AGY
             @test !iswritable(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md")) || Sys.iswindows()   # not an agent's to change
             @test Pluto.ensure_agent_tools() == dir                       # the same one again
             # the script reads its guide from beside itself, with no server
@@ -195,6 +201,35 @@ end
             @test occursin("not a terminal of a SpaceStation workspace", answer)
         end
         Pluto._AGENT_TOOLS_DIR[] = nothing
+    end
+
+    # A connection file is only cleared away when its server's process is KNOWN to be gone. In an
+    # agent's sandbox no process can be signalled or listed: live servers looked dead from in there,
+    # and their files were deleted.
+    if !Sys.iswindows()
+        registry = mktempdir()
+        servers = joinpath(registry, "pluto", "servers")
+        mkpath(servers)
+        record(pid) = """{"pid": $(pid), "port": 59999, "host": "127.0.0.1", "secret": "s", "node": "$(gethostname())"}"""
+        script = joinpath(mktempdir(), "station")
+        write(script, Pluto.STATION_SCRIPT)
+        ended = run(`sleep 30`; wait=false)                               # a process that has ended: its id is nobody's
+        gone_pid = getpid(ended)
+        kill(ended); wait(ended)
+        dead, ours = joinpath(servers, "dead-59999.json"), joinpath(servers, "ours-59998.json")
+        # where processes cannot be seen (a `ps` that is refused), nothing is judged, and nothing is deleted
+        blind = mktempdir()
+        write(joinpath(blind, "ps"), "#!/bin/sh\nexit 1\n"); chmod(joinpath(blind, "ps"), 0o755)
+        write(dead, record(gone_pid)); write(ours, record(getpid()))
+        withenv("XDG_STATE_HOME" => registry, "SPACESTATION_STATE_HOME" => nothing, "PATH" => blind * ":" * ENV["PATH"]) do
+            run(pipeline(ignorestatus(`bash $script servers`); stdout=devnull, stderr=devnull))
+        end
+        @test isfile(dead) && isfile(ours)
+        # where they can, the one whose process is gone is cleared, and the live one is kept
+        withenv("XDG_STATE_HOME" => registry, "SPACESTATION_STATE_HOME" => nothing) do
+            run(pipeline(ignorestatus(`bash $script servers`); stdout=devnull, stderr=devnull))
+        end
+        @test !isfile(dead) && isfile(ours)
     end
 
     # beside `spacestation`: a depot of our own, so that nothing of this machine's is written

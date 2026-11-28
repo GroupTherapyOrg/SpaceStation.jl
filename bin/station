@@ -130,9 +130,23 @@ hub() { # hub <method> <path> <curl args…>
         --data-urlencode "tid=$SPACESTATION_TERMINAL" "$@"
 }
 
+# Is there a process with this id?  0: yes · 1: no · 2: it cannot be told.
+# Not being allowed to signal a process is not the process being gone. In an agent's sandbox no
+# other process can be signalled, and often none can be listed: every server looked dead from in
+# there, and the connection files of live servers were deleted as stale (found 2026-11-28, with
+# Claude Code's sandbox). So "no" is only said when this shell can see processes at all, itself
+# among them, and does not see that one.
+process_there() {
+    kill -0 "$1" 2>/dev/null && return 0
+    ps -p $$ >/dev/null 2>&1 || return 2
+    ps -p "$1" >/dev/null 2>&1 && return 0
+    return 1
+}
+
 # iterate live servers; prints "port<TAB>host<TAB>secret" per line.
 # On a shared $HOME (an HPC cluster) the directory also holds OTHER nodes' files, where a
-# dead-looking pid is not ours to delete: a stale file is removed only when its "node" is THIS host.
+# dead-looking pid is not ours to delete: a stale file is removed only when its "node" is THIS host,
+# and only when its process is known to be gone (see process_there).
 live_servers() {
     me=$(hostname)
     for f in "$REGISTRY_DIR"/*.json "$LEGACY_REGISTRY_DIR"/*.json; do
@@ -144,12 +158,13 @@ live_servers() {
         node=$(json_field node <"$f")
         [ -n "$pid" ] && [ -n "$port" ] || continue
         [ -n "$node" ] && [ "$node" != "$me" ] && continue
-        if kill -0 "$pid" 2>/dev/null; then
-            case "$host" in ""|0.0.0.0|'*') host=127.0.0.1 ;; esac
-            printf '%s\t%s\t%s\n' "$port" "$host" "$secret"
-        elif [ "$node" = "$me" ]; then
-            rm -f "$f" 2>/dev/null
-        fi
+        process_there "$pid"
+        case $? in
+            1) [ "$node" = "$me" ] && rm -f "$f" 2>/dev/null ;;
+            *)  # there, or it cannot be told: asking the server itself will tell
+                case "$host" in ""|0.0.0.0|'*') host=127.0.0.1 ;; esac
+                printf '%s\t%s\t%s\n' "$port" "$host" "$secret" ;;
+        esac
     done
 }
 
@@ -247,6 +262,8 @@ toml_string() {
 }
 
 # What an agent may run without asking, where its program lets us say so: the commands that read and show.
+STATION_OUTSIDE='{"sandbox":{"excludedCommands":["station","station *"]}}'
+AGY_READS='{"permissions":{"allow":["command(station guide)","command(station context)","command(station check)","command(station id)","command(station status)","command(station output)","command(station open)","command(station show)","command(station notebooks)","command(station servers)","command(station help)","command(station agents)"]}}'
 STATION_READS="Bash(station guide*),Bash(station context*),Bash(station check *),Bash(station id*),Bash(station status *),Bash(station output *),Bash(station open *),Bash(station show *),Bash(station notebooks*),Bash(station servers*),Bash(station help*)"
 
 # Codex runs the commands of a session in a sandbox without network, this machine's own address
@@ -388,7 +405,14 @@ case "$cmd" in
                 # notebook is not stopped at every look. `run`, `restart`, `interrupt`, `new` and
                 # `figure` are not among them: running code and writing files stay the person's to
                 # allow, in Claude Code's own way. (The option takes a list: ours ends at the next one.)
-                exec "$real" --allowedTools "$STATION_READS" --append-system-prompt-file "$brief" "$@"
+                #
+                # And where the person has Claude Code's own sandbox on, a command in it cannot reach a
+                # server on this machine: `station` is named as a command that runs outside it (it then
+                # goes through the ordinary asking, like any command that is not sandboxed). This
+                # turns no sandbox on or off. Left out when they pass settings of their own.
+                claude_settings=(--settings "$STATION_OUTSIDE")
+                for a in "$@"; do case "$a" in --settings|--settings=*) claude_settings=() ;; esac; done
+                exec "$real" ${claude_settings[@]+"${claude_settings[@]}"} --allowedTools "$STATION_READS" --append-system-prompt-file "$brief" "$@"
                 ;;
             codex)
                 real=$(command -v codex 2>/dev/null) || { err "Codex is not installed here.  To install it:  npm install -g @openai/codex"; exit 127; }
@@ -403,7 +427,13 @@ case "$cmd" in
                 esac
                 # Antigravity reads AGENTS.md from every folder of its workspace, and a folder can be
                 # added for one session: the brief is the AGENTS.md of a folder of ours, added so.
-                exec "$real" --add-dir "$AGENT_DIR/agy" "$@"
+                # Its sandbox cannot be given this machine's address (its proxy refuses it), so its
+                # brief says to run `station` outside the sandbox from the first try, and the commands
+                # that read and show are allowed for the session so that it need not ask for each.
+                # Left out when the person passes settings of their own.
+                agy_settings=(--settings "$AGY_READS")
+                for a in "$@"; do case "$a" in --settings|--settings=*) agy_settings=() ;; esac; done
+                exec "$real" ${agy_settings[@]+"${agy_settings[@]}"} --add-dir "$AGENT_DIR/agy" "$@"
                 ;;
         esac
         ;;

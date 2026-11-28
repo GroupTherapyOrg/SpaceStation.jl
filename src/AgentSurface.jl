@@ -291,6 +291,12 @@ You are in a terminal of SpaceStation, a notebook IDE for Pluto.jl (reactive Jul
 - All of this is how the place works, not how the person wants their notebooks written. Their own instructions (and the way the notebooks here are already written) decide style, structure and what to build.
 """
 
+# For Antigravity, whose sandbox cannot be given this machine's address: said up front, so that a
+# `station` command is not run in the sandbox first, to fail there and be run again.
+const AGENT_BRIEF_AGY = AGENT_BRIEF * """
+- In Antigravity: your sandbox cannot reach this machine's own address, which `station` needs. Run every `station` command outside the sandbox from the first try (with the sandbox bypass), and nothing else outside it for that reason.
+"""
+
 const AGENT_GUIDE = Dict{String,String}(
     "index" => """
     SpaceStation: what an agent needs to know. Read a topic when you need it.
@@ -449,7 +455,7 @@ _guide_text(s::AbstractString) = join((startswith(l, "    ") ? l[5:end] : l for 
 function agent_tool_files()::Vector{Pair{String,String}}
     files = Pair{String,String}["station" => STATION_SCRIPT, joinpath("spacestation-agent", "brief.md") => AGENT_BRIEF,
         # for an agent that takes its instructions from the AGENTS.md of a folder (Antigravity): a folder that holds only that
-        joinpath("spacestation-agent", "agy", "AGENTS.md") => AGENT_BRIEF]
+        joinpath("spacestation-agent", "agy", "AGENTS.md") => AGENT_BRIEF_AGY]
     for topic in sort!(collect(keys(AGENT_GUIDE)))
         push!(files, joinpath("spacestation-agent", "guide", topic * ".md") => _guide_text(AGENT_GUIDE[topic]))
     end

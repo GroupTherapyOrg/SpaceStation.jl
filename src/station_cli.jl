@@ -194,6 +194,8 @@ _station_errored(r) = something(tryparse(Int,
 # What an agent may run without asking, where its program lets us say so: the commands of `station`
 # that only read and show. Running code (`run`, `restart`, `interrupt`) and writing files (`new`,
 # `figure`) stay the person's to allow.
+const STATION_OUTSIDE = """{"sandbox":{"excludedCommands":["station","station *"]}}"""
+const AGY_READS = """{"permissions":{"allow":["command(station guide)","command(station context)","command(station check)","command(station id)","command(station status)","command(station output)","command(station open)","command(station show)","command(station notebooks)","command(station servers)","command(station help)","command(station agents)"]}}"""
 const STATION_READS = "Bash(station guide*),Bash(station context*),Bash(station check *),Bash(station id*),Bash(station status *),Bash(station output *),Bash(station open *),Bash(station show *),Bash(station notebooks*),Bash(station servers*),Bash(station help*)"
 
 """
@@ -241,7 +243,9 @@ function station_agent_command(agent::AbstractString, rest::Vector{String}, brie
         # its own subcommands are not sessions: nothing to tell them
         (!isempty(rest) && rest[1] in ("mcp", "plugin", "plugins", "update", "doctor", "install", "auth", "setup-token", "agents", "config", "migrate-installer")) && return `$program $rest`
         # (what it may run without asking: the commands that read and show; see bin/station)
-        `$program --allowedTools $STATION_READS --append-system-prompt-file $brief $rest`
+        # and, where their Claude Code sandbox is on, `station` is a command that runs outside it
+        own_settings = any(a -> a == "--settings" || startswith(a, "--settings="), rest)
+        `$program $(own_settings ? String[] : ["--settings", STATION_OUTSIDE]) --allowedTools $STATION_READS --append-system-prompt-file $brief $rest`
     elseif agent == "codex"
         # the value is TOML: a basic string
         text = "\"" * replace(AGENT_BRIEF, "\\" => "\\\\", "\"" => "\\\"", "\n" => "\\n") * "\""
@@ -250,7 +254,8 @@ function station_agent_command(agent::AbstractString, rest::Vector{String}, brie
         (!isempty(rest) && rest[1] in ("acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update")) && return `$program $rest`
         # Antigravity reads AGENTS.md from every folder of its workspace: the brief is the AGENTS.md
         # of a folder of ours, added for the session
-        `$program --add-dir $(dirname(brief)) $rest`
+        own_settings = any(a -> a == "--settings" || startswith(a, "--settings="), rest)
+        `$program $(own_settings ? String[] : ["--settings", AGY_READS]) --add-dir $(dirname(brief)) $rest`
     else
         # one of the person's own: `id | name | command with {brief}` (AgentSurface.jl, bin/station)
         words = [w == "{brief}" ? String(brief) : w == "{brief_text}" ? AGENT_BRIEF : String(w) for w in split(agent)]
@@ -316,7 +321,7 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
         # the brief as a file, named AGENTS.md in a folder of its own (what Antigravity is given)
         folder = mktempdir()
         brief = joinpath(folder, "AGENTS.md")
-        write(brief, AGENT_BRIEF)
+        write(brief, cmd == "agy" ? AGENT_BRIEF_AGY : AGENT_BRIEF)
         own = findfirst(==(cmd) ∘ first, user_agents())
         command = own === nothing ? station_agent_command(cmd, args[2:end], brief) :
                   (Sys.which(String(first(split(user_agents()[own][2][2])))) === nothing ? nothing : station_agent_command(user_agents()[own][2][2], args[2:end], brief))
