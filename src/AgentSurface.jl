@@ -287,6 +287,7 @@ You are in a terminal of SpaceStation, a notebook IDE for Pluto.jl (reactive Jul
     station output <notebook.jl> --cell <id>   one cell's whole output; `figure` writes its image to a file you can look at
 - Before you first write to a notebook file, run `station guide notebook`: its layout has rules (cell markers, the cell order at the end, one definition per cell), and a notebook that breaks them does not open. `station guide` lists what else there is.
 - The loop that works: change the file, `station check`, `station run --stale`, read `station status`, and say what came of it.
+- `station` talks to a server on this machine (127.0.0.1). If the commands you run are sandboxed without network, it cannot reach it: ask the person for permission to run `station` outside the sandbox. Do not take that for a server that is down, and do not work around it (running the code yourself is not running the notebook they see).
 - All of this is how the place works, not how the person wants their notebooks written. Their own instructions (and the way the notebooks here are already written) decide style, structure and what to build.
 """
 

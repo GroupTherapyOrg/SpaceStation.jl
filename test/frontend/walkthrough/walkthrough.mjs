@@ -412,14 +412,89 @@ await step("terminal: where it starts, and what it is given", true, async () => 
     expect(line.includes("My Project") && /port=\d+/.test(line), `got ${JSON.stringify(line)}`)
     return line
 })
-await step("terminal: the command its banner names is there to run", true, async () => {
+// `station`: the one command an agent (and a person) works with the live notebooks through. On
+// Windows it is a .cmd that starts Julia, so every call takes its time there.
+const station = async (args, done, timeout = 120000) => {
     await focus_terminal()
-    await page.keyboard.type(win ? "pluto-collab --help; echo \"rc=$LASTEXITCODE done-collab\"" : "pluto-collab --help; echo \"rc=$? done-collab\"")
+    await page.keyboard.type(win ? `station ${args}; echo "rc=$LASTEXITCODE ${done}"` : `station ${args}; echo "rc=$? ${done}"`)
     await page.keyboard.press("Enter")
-    const r = await until(async () => { const r = await rows(); return r.some((t) => /rc=\d+ done-collab/.test(t)) ? r : null }, { timeout: 60000, what: "pluto-collab to return" })
-    report.seen.terminal_collab = r.slice(-10)
-    expect(r.some((t) => /rc=0 done-collab/.test(t)), `pluto-collab did not run: ${JSON.stringify(r.slice(-10))}`)
-    return r.slice(-3)
+    const seen = await until(async () => { const r = await rows(); return r.some((t) => new RegExp(`rc=\\d+ ${done}`).test(t)) ? r : null }, { timeout, what: `station ${args} to return` })
+    return { rows: seen, rc: Number(seen.map((t) => new RegExp(`rc=(\\d+) ${done}`).exec(t)?.[1]).filter((x) => x != null).pop()) }
+}
+const tab_names = () => page.evaluate(() => [...document.querySelectorAll(".tab:not(.terminal-tab)")].map((t) => t.innerText.replace(/\s+/g, " ").trim()))
+const tab_in_front = () => page.evaluate(() => document.querySelector(".tab.active:not(.terminal-tab)")?.innerText.replace(/\s+/g, " ").trim() ?? null)
+await step("terminal: the command its banner names is there to run", true, async () => {
+    const r = await station("help", "done-help")
+    report.seen.terminal_station = r.rows.slice(-10)
+    expect(r.rc === 0, `station did not run: ${JSON.stringify(r.rows.slice(-10))}`)
+    expect(r.rows.some((t) => t.includes("station context")), "its help does not name its commands")
+    return r.rows.slice(-3)
+})
+await step("station guide: what an agent needs to know is there to read", true, async () => {
+    await focus_terminal()
+    await page.keyboard.type(win ? "clear" : "clear")
+    await page.keyboard.press("Enter")
+    const r = await station("guide notebook", "done-guide")
+    expect(r.rc === 0 && r.rows.some((t) => t.includes("Cell order")), `the guide did not print: ${JSON.stringify(r.rows.slice(-8))}`)
+    return r.rows.length
+})
+await step("station new: a notebook made from the terminal is a tab at once, in front", true, async () => {
+    const r = await station("new walk-made.jl", "done-new")
+    expect(r.rc === 0, `station new failed: ${JSON.stringify(r.rows.slice(-6))}`)
+    await until(async () => (await tab_names()).some((t) => t.includes("walk-made.jl")), { timeout: 30000, what: "the new notebook's tab" })
+    expect((await tab_in_front())?.includes("walk-made.jl"), `in front was ${JSON.stringify(await tab_in_front())}`)
+    expect(fs.readFileSync(path.join(workspace, "walk-made.jl"), "utf8").startsWith("### A Pluto.jl notebook ###"), "the file it made is not a notebook")
+    return await tab_names()
+})
+await step("station context: says what is in front", true, async () => {
+    const r = await station("context", "done-context")
+    expect(r.rc === 0 && r.rows.some((t) => t.includes("in front: walk-made.jl")), `context said ${JSON.stringify(r.rows.slice(-10))}`)
+    return r.rows.filter((t) => /^(in front|cell in focus|workspace)/.test(t))
+})
+await step("station check: a notebook that cannot run is said to be so, with the cells, and nothing runs", true, async () => {
+    const cell = (id, code) => `# ╔═╡ ${id}\n${code}\n\n`
+    const a = "3e1f0c2a-7d4b-4c1e-9a52-0b6d8f1e2a31", b = "8a2d5b7c-1f3e-4d6a-b9c8-2e4f6a8b0c1d"
+    fs.writeFileSync(path.join(workspace, "walk-broken.jl"), `### A Pluto.jl notebook ###\n# v0.20.4\n\nusing Markdown\nusing InteractiveUtils\n\n${cell(a, "x = 1")}${cell(b, "x = 2")}# ╔═╡ Cell order:\n# ╠═${a}\n# ╠═${b}\n`)
+    const r = await station("check walk-broken.jl", "done-check")
+    expect(r.rc === 1, `a broken notebook passed the check (rc=${r.rc}): ${JSON.stringify(r.rows.slice(-8))}`)
+    expect(r.rows.some((t) => t.includes("Multiple definitions for x")), `the check did not name the mistake: ${JSON.stringify(r.rows.slice(-8))}`)
+    expect(!(await tab_names()).some((t) => t.includes("walk-broken.jl")), "checking a notebook opened it")
+    const good = await station("check walk-made.jl", "done-check-good")
+    expect(good.rc === 0, `a good notebook failed the check: ${JSON.stringify(good.rows.slice(-6))}`)
+    return r.rows.slice(-5)
+})
+await step("station run: a notebook that was not open is opened behind what is in front, and runs", true, async () => {
+    const a = "5c03e1c1-1d77-48ce-8a85-e87074385d11"
+    fs.writeFileSync(path.join(workspace, "walk-run.jl"), `### A Pluto.jl notebook ###\n# v0.20.4\n\nusing Markdown\nusing InteractiveUtils\n\n# ╔═╡ ${a}\nwalk_answer = 6 * 7\n\n# ╔═╡ Cell order:\n# ╠═${a}\n`)
+    const before = await tab_in_front()
+    const r = await station("run walk-run.jl --stale", "done-run", 600000)
+    expect(r.rc === 0 && r.rows.some((t) => t.includes("RESULT: ok")), `the run said ${JSON.stringify(r.rows.slice(-10))}`)
+    expect((await tab_names()).some((t) => t.includes("walk-run.jl")), "the notebook it ran is not a tab")
+    expect((await tab_in_front()) === before, `what was in front changed from ${JSON.stringify(before)} to ${JSON.stringify(await tab_in_front())}`)
+    const shown = await station(`show walk-run.jl --cell ${a}`, "done-show")
+    expect(shown.rc === 0 && (await tab_in_front())?.includes("walk-run.jl"), `after show, in front was ${JSON.stringify(await tab_in_front())}`)
+    return r.rows.filter((t) => /RESULT|output: 42/.test(t))
+})
+await step("an agent's terminal: the menu names the agents, and one that is not installed says how to get it", true, async () => {
+    const tabs_before = await page.evaluate(() => document.querySelectorAll(".terminal-tab").length)
+    await page.evaluate(() => document.querySelector("button.new-agent-tab").click())
+    const items = await until(async () => { const m = await page.evaluate(() => [...document.querySelectorAll(".land-menu.context button")].map((b) => b.innerText.trim())); return m.length > 0 ? m : null }, { timeout: 10000, what: "the agent menu" })
+    expect(["Claude Code", "Codex", "Gemini", "Terminal"].every((n) => items.includes(n)), `the menu was ${JSON.stringify(items)}`)
+    await page.evaluate(() => [...document.querySelectorAll(".land-menu.context button")].find((b) => b.innerText.trim() === "Codex").click())
+    await until(() => page.evaluate((n) => document.querySelectorAll(".terminal-tab").length === n + 1, tabs_before), { timeout: 20000, what: "the agent's terminal tab" })
+    const label = await page.evaluate(() => document.querySelector(".terminal-tab.active .tab-name")?.textContent)
+    expect(label === "Codex", `the tab is called ${JSON.stringify(label)}`)
+    // Where no agent is installed (the machines this runs on in CI) it is typed, found missing, and
+    // says how to get it; where one is, it starts. Either way something was started in that terminal.
+    const r = await until(async () => { const r = await rows(); return r.some((t) => /is not installed here/i.test(t)) || r.length > 4 ? r : null }, { timeout: 120000, what: "the agent's terminal to show something" })
+    const said = r.filter((t) => /is not installed here/i.test(t)).pop() ?? null
+    report.seen.agent_terminal = said ?? "an agent started"
+    await page.evaluate(() => document.querySelector(".terminal-tab.active button.close").click())
+    // (a running agent is asked about before its terminal closes: say yes)
+    await wait(1500)
+    await page.evaluate(() => [...document.querySelectorAll("dialog.land-dialog .buttons button")].pop()?.click())
+    await until(() => page.evaluate((n) => document.querySelectorAll(".terminal-tab").length === n, tabs_before), { timeout: 20000, what: "the agent's terminal to close" })
+    return { items, said }
 })
 await step("terminal: paste by this system's key", !["darwin"].includes(process.platform), async () => {
     await clip_write("echo pasted-by-key-ok")

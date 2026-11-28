@@ -90,12 +90,27 @@ EOF
 request() {
     _rq_secret=$1; _rq_method=$2; _rq_url=$3; shift 3
     _rq_body=$(mktemp)
-    _rq_code=$(curl_with_secret "$_rq_secret" -sS --connect-timeout 5 -X "$_rq_method" -G -o "$_rq_body" -w '%{http_code}' "$@" "$_rq_url")
+    _rq_code=$(curl_with_secret "$_rq_secret" -s --connect-timeout 5 -X "$_rq_method" -G -o "$_rq_body" -w '%{http_code}' "$@" "$_rq_url")
     case "$_rq_code" in
         2*) cat "$_rq_body"; rm -f "$_rq_body" ;;
-        000) rm -f "$_rq_body"; err "the server does not answer"; return 2 ;;
+        000) rm -f "$_rq_body"; no_answer "$_rq_url"; return 2 ;;
         *) sed -e 's/^error: //' "$_rq_body" >&2; rm -f "$_rq_body"; return 2 ;;
     esac
+}
+
+# The server did not answer. For an agent the usual reason is not the server: an agent's own sandbox
+# keeps the commands it runs off the network, this machine's own address included. Then the way on is
+# the agent's to ask for, from the person; a command that failed must not be taken for a server that
+# is down, and worked around.
+no_answer() {
+    _na_where=$(printf '%s' "$1" | sed -e 's|^http://||' -e 's|/.*$||')
+    if [ -n "${CODEX_SANDBOX_NETWORK_DISABLED:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${SANDBOX_RUNTIME:-}" = 1 ] || [ -n "${SANDBOX:-}" ]; then
+        err "cannot reach the SpaceStation server on this machine ($_na_where): this command is running in a sandbox that has no network."
+        err "The server is fine. Ask the person for permission to run \`station\` commands outside the sandbox (in Codex: escalated permissions), and run this again. Do not work around it."
+    else
+        err "the SpaceStation server on this machine ($_na_where) does not answer."
+        err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox. Otherwise the server has stopped: the person can see that in their browser."
+    fi
 }
 
 # The server this terminal belongs to (the one that owns the terminal and the page around it), and
