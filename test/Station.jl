@@ -19,7 +19,8 @@ station_notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), p
 )
 
 @testset "station: one command, and the same one everywhere" begin
-    script = Pluto.STATION_SCRIPT
+    # (line ends as the script has them: a checkout on Windows may have given it that system's)
+    script = replace(Pluto.STATION_SCRIPT, "\r\n" => "\n")
     @test startswith(script, "#!/usr/bin/env bash")
     # every command is in the script, in the built-in form for Windows, in both of their helps, and in the guide
     guide = Pluto._guide_text(Pluto.AGENT_GUIDE["commands"])
