@@ -1184,8 +1184,10 @@ body.moving-tab #frames iframe {
     padding: 0 8px;
     gap: 4px;
 }
+/* The tabs scroll when there are more than fit; the two buttons that make a new one do not scroll
+   away with them (in a narrow panel, three tabs had pushed both out of sight). */
 .terminal-tab-scroller {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -1196,6 +1198,13 @@ body.moving-tab #frames iframe {
 }
 .terminal-tab-scroller::-webkit-scrollbar {
     display: none;
+}
+.terminal-new {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: auto;
 }
 .terminal-tabs .tab {
     max-width: 200px;

@@ -3209,6 +3209,8 @@ const Land = () => {
                         </button>
                     </div>`
                 )}
+            </div>
+            <div class="terminal-new">
                 <button class="icon-button new-terminal-tab" title="New terminal" aria-label="New terminal" onClick=${() => new_terminal()}>
                     <svg class="ico" aria-hidden="true"><use href="#i-add" /></svg>
                 </button>
