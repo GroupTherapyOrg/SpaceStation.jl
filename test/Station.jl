@@ -9,7 +9,7 @@ import UUIDs
 const STATION_COMMANDS = ["guide", "context", "claude", "codex", "agy", "agents", "new", "open", "show", "check", "id",
     "status", "run", "output", "figure", "interrupt", "restart", "notebooks", "servers"]
 
-notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), packages::Bool=false) = string(
+station_notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), packages::Bool=false) = string(
     "### A Pluto.jl notebook ###\n# v0.20.4\n\nusing Markdown\nusing InteractiveUtils\n\n",
     join(("# ╔═╡ $(id)\n$(code)\n\n" for (id, code) in cells)),
     packages ? "# ╔═╡ 00000000-0000-0000-0000-000000000001\nPLUTO_PROJECT_TOML_CONTENTS = \"\"\"\n[deps]\n\"\"\"\n\n# ╔═╡ 00000000-0000-0000-0000-000000000002\nPLUTO_MANIFEST_TOML_CONTENTS = \"\"\"\n[deps]\n\"\"\"\n\n" : "",
@@ -17,7 +17,6 @@ notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), packages:
     join(("# ╠═$(id)\n" for id in order)),
     packages ? "# ╟─00000000-0000-0000-0000-000000000001\n# ╟─00000000-0000-0000-0000-000000000002\n" : "",
 )
-const A, B, C = "3e1f0c2a-7d4b-4c1e-9a52-0b6d8f1e2a31", "8a2d5b7c-1f3e-4d6a-b9c8-2e4f6a8b0c1d", "5c03e1c1-1d77-48ce-8a85-e87074385d11"
 
 @testset "station: one command, and the same one everywhere" begin
     script = Pluto.STATION_SCRIPT
@@ -293,13 +292,16 @@ end
 end
 
 @testset "station check: a notebook's file, read and never run" begin
+    # (local: every test file is read into one module, and short names are taken there)
+    local A, B, C
+    A, B, C = "3e1f0c2a-7d4b-4c1e-9a52-0b6d8f1e2a31", "8a2d5b7c-1f3e-4d6a-b9c8-2e4f6a8b0c1d", "5c03e1c1-1d77-48ce-8a85-e87074385d11"
     dir = mktempdir()
     check(text) = (path = joinpath(dir, "nb-$(rand(UInt32)).jl"); write(path, text); Pluto.check_notebook_file(path))
 
-    ok, report = check(notebook_text([A => "x = 1", B => "y = x + 1"]))
+    ok, report = check(station_notebook_text([A => "x = 1", B => "y = x + 1"]))
     @test ok && occursin("2 cells", report)
     # as Pluto saves it: the two package blocks, and their lines in the order block
-    @test check(notebook_text([A => "x = 1"]; packages=true))[1]
+    @test check(station_notebook_text([A => "x = 1"]; packages=true))[1]
     @test Pluto.check_notebook_file(joinpath(pkgdir(Pluto), "sample", "Basic.jl"))[1]
     @test Pluto.check_notebook_file(joinpath(pkgdir(Pluto), "sample", "Interactivity.jl"))[1]
     # a notebook made by `station new` (an empty one)
@@ -308,38 +310,38 @@ end
     @test Pluto.check_notebook_file(made)[1]
 
     # the layout
-    ok, report = check(notebook_text([A => "x = 1", B => "y = 2"]; order=[A]))
+    ok, report = check(station_notebook_text([A => "x = 1", B => "y = 2"]; order=[A]))
     @test !ok && occursin("`$(B)` has no line in the `# ╔═╡ Cell order:` block", report) && occursin("# ╠═$(B)", report)
-    ok, report = check(notebook_text([A => "x = 1"]; order=[A, C]))
+    ok, report = check(station_notebook_text([A => "x = 1"]; order=[A, C]))
     @test !ok && occursin("the order block names `$(C)`, and there is no cell with that id", report)
-    ok, report = check(notebook_text([A => "x = 1", A => "y = 2"]; order=[A]))
+    ok, report = check(station_notebook_text([A => "x = 1", A => "y = 2"]; order=[A]))
     @test !ok && occursin("is used by two cells", report)
-    ok, report = check(notebook_text(["cell-one" => "x = 1"]))
+    ok, report = check(station_notebook_text(["cell-one" => "x = 1"]))
     @test !ok && occursin("`cell-one` is not a cell id", report)
-    ok, report = check(replace(notebook_text([A => "x = 1"]), r"# ╔═╡ Cell order:\n.*"s => ""))
+    ok, report = check(replace(station_notebook_text([A => "x = 1"]), r"# ╔═╡ Cell order:\n.*"s => ""))
     @test !ok && occursin("there is no `# ╔═╡ Cell order:` block", report)
     ok, report = check("x = 1\n")
     @test !ok && occursin("this is not a notebook file", report)
     @test !Pluto.check_notebook_file(joinpath(dir, "not-there.jl"))[1]
 
     # the code, as Pluto reads it
-    ok, report = check(notebook_text([A => "x = 1", B => "x = 2"]))
+    ok, report = check(station_notebook_text([A => "x = 1", B => "x = 2"]))
     @test !ok && occursin("Multiple definitions for x", report) && occursin(A, report) && occursin(B, report)
-    ok, report = check(notebook_text([A => "a = 1\nb = 2"]))
+    ok, report = check(station_notebook_text([A => "a = 1\nb = 2"]))
     @test !ok && occursin("more than one expression in one cell", report) && occursin("begin … end", report)
-    ok, report = check(notebook_text([A => "f(y = "]))
+    ok, report = check(station_notebook_text([A => "f(y = "]))
     @test !ok && occursin("does not parse", report) && occursin(A, report)
-    ok, report = check(notebook_text([A => "p = q + 1", B => "q = p + 1"]))
+    ok, report = check(station_notebook_text([A => "p = q + 1", B => "q = p + 1"]))
     @test !ok && occursin("Cyclic references among p and q", report)
-    @test check(notebook_text([A => "begin\n    a = 1\n    b = 2\nend", B => "md\"text with \$a\""]))[1]
+    @test check(station_notebook_text([A => "begin\n    a = 1\n    b = 2\nend", B => "md\"text with \$a\""]))[1]
     # several at once: each is said
-    ok, report = check(notebook_text([A => "x = 1", B => "x = 2", C => "f(y = "]))
+    ok, report = check(station_notebook_text([A => "x = 1", B => "x = 2", C => "f(y = "]))
     @test !ok && startswith(report, "2 problems:")
 
     # nothing is run, nothing is written
     marker = joinpath(dir, "ran")
     path = joinpath(dir, "side-effect.jl")
-    write(path, notebook_text([A => "touch($(repr(marker)))"]))
+    write(path, station_notebook_text([A => "touch($(repr(marker)))"]))
     before = read(path, String)
     @test Pluto.check_notebook_file(path)[1]
     @test !ispath(marker) && read(path, String) == before && !ispath(path * ".pluto-cache.toml")
