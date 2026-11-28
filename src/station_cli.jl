@@ -144,7 +144,9 @@ station — the command of a SpaceStation workspace
     station guide [topic]                       what an agent needs to know here (no server needed)
     station context [--json]                    what the person is looking at: the tab in front, the cell
                                                 the cursor is in, what is selected, the open tabs
-    station claude | codex | gemini [args…]     start that agent already knowing this workspace
+    station claude | codex | agy [args…]        start that agent already knowing this workspace
+                                                (Claude Code, Codex, Antigravity; also: gemini)
+    station agents                              the agents that can be started so, yours among them
 
   Notebooks
     station new <notebook.jl>                   an empty notebook, opened in the person's browser
@@ -233,7 +235,7 @@ The command line that starts `agent` with the brief in its instructions, as the 
 is the file that holds the brief. `nothing` when the agent is not installed.
 """
 function station_agent_command(agent::AbstractString, rest::Vector{String}, brief::AbstractString)::Union{Nothing,Cmd}
-    program = Sys.which(String(agent))
+    program = Sys.which(String(first(split(agent))))
     program === nothing && return nothing
     if agent == "claude"
         # its own subcommands are not sessions: nothing to tell them
@@ -244,11 +246,20 @@ function station_agent_command(agent::AbstractString, rest::Vector{String}, brie
         # the value is TOML: a basic string
         text = "\"" * replace(AGENT_BRIEF, "\\" => "\\\\", "\"" => "\\\"", "\n" => "\\n") * "\""
         `$program $(codex_reach(rest)) -c $("developer_instructions=" * text) $rest`
-    else
+    elseif agent == "agy"
+        (!isempty(rest) && rest[1] in ("acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update")) && return `$program $rest`
+        # Antigravity reads AGENTS.md from every folder of its workspace: the brief is the AGENTS.md
+        # of a folder of ours, added for the session
+        `$program --add-dir $(dirname(brief)) $rest`
+    elseif agent == "gemini"
         # Gemini has no way to be given instructions for one session: it is told as its first
         # message, unless it was given one
         any(a -> !startswith(a, "-"), rest) && return `$program $rest`
         `$program -i $("For this session, where you are (from SpaceStation; nothing to do yet, answer with one short line):\n\n" * AGENT_BRIEF) $rest`
+    else
+        # one of the person's own: `id | name | command with {brief}` (AgentSurface.jl, bin/station)
+        words = [w == "{brief}" ? String(brief) : w == "{brief_text}" ? AGENT_BRIEF : String(w) for w in split(agent)]
+        `$words $rest`
     end
 end
 
@@ -297,13 +308,26 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
         foreach(_ -> println(uuid4()), 1:n)
         return 0
 
-    elseif cmd in ("claude", "codex", "gemini")
-        brief = tempname() * ".md"
+    elseif cmd == "agents"
+        for (id, name) in vcat(TERMINAL_AGENTS, LEGACY_AGENTS)
+            println(rpad(id, 10), " ", rpad(name, 18), " station ", id, Sys.which(id) === nothing ? "  (not installed)" : "")
+        end
+        for (id, (name, command)) in user_agents()
+            println(rpad(id, 10), " ", rpad(name, 18), " station ", id, Sys.which(String(first(split(command)))) === nothing ? "  (not installed)" : "", "   [yours: ", command, "]")
+        end
+        return 0
+
+    elseif cmd in ("claude", "codex", "agy", "gemini") || any(==(cmd) ∘ first, user_agents())
+        # the brief as a file, named AGENTS.md in a folder of its own (what Antigravity is given)
+        folder = mktempdir()
+        brief = joinpath(folder, "AGENTS.md")
         write(brief, AGENT_BRIEF)
-        command = station_agent_command(cmd, args[2:end], brief)
+        own = findfirst(==(cmd) ∘ first, user_agents())
+        command = own === nothing ? station_agent_command(cmd, args[2:end], brief) :
+                  (Sys.which(String(first(split(user_agents()[own][2][2])))) === nothing ? nothing : station_agent_command(user_agents()[own][2][2], args[2:end], brief))
         command === nothing && (println(stderr, "station: $cmd is not installed here (it is not on PATH)"); return 127)
         process = Base.run(ignorestatus(command))
-        rm(brief; force=true)
+        rm(folder; force=true, recursive=true)
         return process.exitcode
 
     elseif cmd == "servers"

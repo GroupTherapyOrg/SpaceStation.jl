@@ -1290,9 +1290,10 @@ function register_collab_api!(router, session::ServerSession)
     # The agents a terminal can be started with (`/terminal?agent=<id>`), for the page's menu.
     function serve_api_agents(request::HTTP.Request)
         HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"],
-            _json(Pair["agents" => [Pair["id" => id, "name" => name] for (id, name) in TERMINAL_AGENTS]]) * "\n")
+            _json(Pair["agents" => [Pair["id" => id, "name" => name] for (id, name) in terminal_agents()]]) * "\n")
     end
-    HTTP.register!(router, "GET", "/api/v1/agents", serve_api_agents)
+    # (the person's own agents are read from a file in their home: off the serving thread, as every read of their files is)
+    HTTP.register!(router, "GET", "/api/v1/agents", _offloaded(serve_api_agents))
 
     # `station open <file>`, `station new <notebook.jl>` and `station show …`, from a terminal: put
     # that file in front of the person, as a tab in the page that terminal is in. Two steps, by the

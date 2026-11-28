@@ -36,7 +36,9 @@ station — the command of a SpaceStation workspace
     station guide [topic]                       what an agent needs to know here (no server needed)
     station context [--json]                    what the person is looking at: the tab in front, the cell
                                                 the cursor is in, what is selected, the open tabs
-    station claude | codex | gemini [args…]     start that agent already knowing this workspace
+    station claude | codex | agy [args…]        start that agent already knowing this workspace
+                                                (Claude Code, Codex, Antigravity; also: gemini)
+    station agents                              the agents that can be started so, yours among them
 
   Notebooks
     station new <notebook.jl>                   an empty notebook, opened in the person's browser
@@ -291,6 +293,33 @@ codex_reach() {
     return 0
 }
 
+# Agents of the person's own. What an agent has to be told is the same for every one of them (the
+# brief); only HOW a program is handed its instructions for one session differs, and for the three
+# above that is written out below. For any other it is one line in a file of theirs:
+#
+#     ~/.config/spacestation/agents          (or $XDG_CONFIG_HOME/spacestation/agents)
+#     # id | name | how it is started
+#     aider | Aider | aider --read {brief}
+#     goose | Goose | goose run --instructions {brief} --interactive
+#
+# `{brief}` is the file that holds the brief, `{brief_text}` its text. The line is split at spaces
+# into the program and its arguments; nothing in it is run by a shell. `station <id>` starts it, and
+# the terminal's agent menu lists it.
+USER_AGENTS="${XDG_CONFIG_HOME:-$HOME/.config}/spacestation/agents"
+user_agent() { # user_agent <id>  → UA_NAME and UA_COMMAND, or failure when the person has no such agent
+    [ -r "$USER_AGENTS" ] || return 1
+    case "$1" in ''|*[!a-z0-9-]*) return 1 ;; esac
+    _ua=$(sed -e 's/[[:space:]]*#.*$//' "$USER_AGENTS" | awk -F'|' -v id="$1" '{ a = $1; gsub(/^[ \t]+|[ \t]+$/, "", a); if (a == id && NF >= 3) { print; exit } }')
+    [ -n "$_ua" ] || return 1
+    UA_NAME=$(printf '%s' "$_ua" | awk -F'|' '{ n = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); print n }')
+    UA_COMMAND=$(printf '%s' "$_ua" | cut -d'|' -f3- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -n "$UA_COMMAND" ]
+}
+user_agent_ids() {
+    [ -r "$USER_AGENTS" ] || return 0
+    sed -e 's/[[:space:]]*#.*$//' "$USER_AGENTS" | awk -F'|' 'NF >= 3 { a = $1; gsub(/^[ \t]+|[ \t]+$/, "", a); if (a ~ /^[a-z][a-z0-9-]*$/) print a }'
+}
+
 # Is any of these arguments a prompt, or a subcommand, of its own? (then the agent is not given a first message)
 has_positional() {
     for a in "$@"; do case "$a" in -*) ;; *) return 0 ;; esac; done
@@ -349,7 +378,7 @@ case "$cmd" in
         i=0; while [ "$i" -lt "$n" ]; do fresh_id; i=$((i + 1)); done
         ;;
 
-    claude|codex|gemini)
+    claude|codex|agy|gemini)
         shift
         brief="$AGENT_DIR/brief.md"
         [ -f "$brief" ] || { err "nothing to tell an agent here ($brief is missing)"; exit 2; }
@@ -373,6 +402,15 @@ case "$cmd" in
                 # (written so that an empty list is nothing, in the bash of a Mac too, which takes it for unset)
                 exec "$real" ${CODEX_REACH[@]+"${CODEX_REACH[@]}"} -c "developer_instructions=$(toml_string "$brief")" "$@"
                 ;;
+            agy)
+                real=$(command -v agy 2>/dev/null) || { err "Antigravity is not installed here.  To install it:  curl -fsSL https://antigravity.google/cli/install.sh | bash"; exit 127; }
+                case "${1:-}" in
+                    acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update) exec "$real" "$@" ;;
+                esac
+                # Antigravity reads AGENTS.md from every folder of its workspace, and a folder can be
+                # added for one session: the brief is the AGENTS.md of a folder of ours, added so.
+                exec "$real" --add-dir "$AGENT_DIR/agy" "$@"
+                ;;
             gemini)
                 real=$(command -v gemini 2>/dev/null) || { err "Gemini CLI is not installed here.  To install it:  npm install -g @google/gemini-cli"; exit 127; }
                 # Gemini has no way to be given instructions for one session (its GEMINI_SYSTEM_MD
@@ -383,6 +421,19 @@ case "$cmd" in
 $(cat "$brief")" "$@"
                 ;;
         esac
+        ;;
+
+    agents)
+        said() { command -v "$1" >/dev/null 2>&1 && echo "" || echo "  (not installed)"; }
+        printf '%-10s %-18s %s\n' "claude" "Claude Code" "station claude$(said claude)"
+        printf '%-10s %-18s %s\n' "codex" "Codex" "station codex$(said codex)"
+        printf '%-10s %-18s %s\n' "agy" "Antigravity" "station agy$(said agy)"
+        printf '%-10s %-18s %s\n' "gemini" "Gemini CLI" "station gemini$(said gemini)"
+        for id in $(user_agent_ids); do
+            user_agent "$id" || continue
+            printf '%-10s %-18s %s\n' "$id" "$UA_NAME" "station $id$(said "${UA_COMMAND%% *}")   [yours: $UA_COMMAND]"
+        done
+        [ -r "$USER_AGENTS" ] || echo "(one of your own: a line \`id | name | command with {brief}\` in $USER_AGENTS)"
         ;;
 
     servers)
@@ -518,6 +569,21 @@ $(cat "$brief")" "$@"
         ;;
 
     *)
+        if user_agent "$cmd"; then
+            shift
+            brief="$AGENT_DIR/brief.md"
+            [ -f "$brief" ] || { err "nothing to tell an agent here ($brief is missing)"; exit 2; }
+            started=()
+            for word in $UA_COMMAND; do
+                case "$word" in
+                    "{brief}") started+=("$brief") ;;
+                    "{brief_text}") started+=("$(cat "$brief")") ;;
+                    *) started+=("$word") ;;
+                esac
+            done
+            command -v "${started[0]}" >/dev/null 2>&1 || { err "$UA_NAME is not installed here (\`${started[0]}\` is not on PATH)"; exit 127; }
+            exec "${started[@]}" "$@"
+        fi
         err "no such command: $cmd"
         usage >&2
         exit 2

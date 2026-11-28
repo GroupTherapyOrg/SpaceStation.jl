@@ -11,7 +11,7 @@
 #     (the server that owns the terminal and the page around it, and which terminal this is) in its
 #     environment, so `station` reaches the right server, and the right browser tab, without looking.
 #  3. WHAT IT IS TOLD. A brief of a dozen lines, given to an agent in its own instructions when it
-#     is started through `station claude | codex | gemini`, and a guide it reads when it needs it
+#     is started through `station claude | codex | agy`, and a guide it reads when it needs it
 #     (`station guide <topic>`). See "what an agent is told" below.
 #
 # What there was before: a second command, `pluto-collab` (taken away from where an earlier version
@@ -262,7 +262,7 @@ end
 #  1. ONE command, `station`, in every terminal of a workspace. It is a small shell script
 #     (`bin/station`): starting it costs nothing.
 #  2. A BRIEF: a dozen lines that say what this place is and name the command. `station claude`,
-#     `station codex` and `station gemini` start that agent with the brief in its instructions,
+#     `station codex` and `station agy` start that agent with the brief in its instructions,
 #     through the agent's own way of being given some for one session. Nothing is written anywhere.
 #  3. A GUIDE the agent reads when it needs it (`station guide <topic>`), and not before: what a
 #     notebook file looks like, how a run goes. The brief only says that the guide is there. An agent
@@ -410,7 +410,9 @@ const AGENT_GUIDE = Dict{String,String}(
         station guide [topic]                       this guide
         station context [--json]                    what the person is looking at: the tab in front, the cell the
                                                     cursor is in (id and code), what is selected, the open tabs
-        station claude | codex | gemini [args…]     start that agent with the brief of this guide in its instructions
+        station claude | codex | agy [args…]        start that agent with the brief of this guide in its instructions
+                                                    (Claude Code, Codex, Antigravity; the older Gemini CLI as `station gemini`)
+        station agents                              the agents that can be started so, the person's own among them
 
       Notebooks
         station new <notebook.jl>                   an empty notebook, opened in the person's browser
@@ -445,7 +447,9 @@ _guide_text(s::AbstractString) = join((startswith(l, "    ") ? l[5:end] : l for 
 
 "What goes beside the `station` script: file name (relative) => its text."
 function agent_tool_files()::Vector{Pair{String,String}}
-    files = Pair{String,String}["station" => STATION_SCRIPT, joinpath("spacestation-agent", "brief.md") => AGENT_BRIEF]
+    files = Pair{String,String}["station" => STATION_SCRIPT, joinpath("spacestation-agent", "brief.md") => AGENT_BRIEF,
+        # for an agent that takes its instructions from the AGENTS.md of a folder (Antigravity): a folder that holds only that
+        joinpath("spacestation-agent", "agy", "AGENTS.md") => AGENT_BRIEF]
     for topic in sort!(collect(keys(AGENT_GUIDE)))
         push!(files, joinpath("spacestation-agent", "guide", topic * ".md") => _guide_text(AGENT_GUIDE[topic]))
     end
@@ -477,7 +481,9 @@ function ensure_agent_tools()::Union{Nothing,String}
                     path = joinpath(dir, name)
                     mkpath(dirname(path))
                     write(path, text)
-                    occursin("spacestation-agent", name) || chmod(path, 0o755)
+                    # What an agent is told is not an agent's to change: a session that is given the folder
+                    # (Antigravity is) could otherwise rewrite what the next session reads.
+                    chmod(path, occursin("spacestation-agent", name) ? 0o444 : 0o555)
                 end
                 write(joinpath(dir, ".complete"), "")
             end
@@ -489,5 +495,34 @@ function ensure_agent_tools()::Union{Nothing,String}
     end
 end
 
-"The agents a terminal can be started with: what the page shows, and what is typed for each."
-const TERMINAL_AGENTS = ["claude" => "Claude Code", "codex" => "Codex", "gemini" => "Gemini"]
+"The agents a terminal can be started with, whoever's they are: what the page shows, and what is typed for each (`station <id>`)."
+const TERMINAL_AGENTS = ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity"]
+
+# Google's terminal agent is Antigravity (`agy`). The Gemini CLI before it no longer serves personal
+# accounts; it is started as it always was (`station gemini`), and is in the menu where it is installed.
+const LEGACY_AGENTS = ["gemini" => "Gemini CLI"]
+
+"The file in which a person names agents of their own: lines of `id | name | command with {brief}` (see bin/station)."
+user_agents_file() = joinpath(get(ENV, "XDG_CONFIG_HOME", joinpath(user_home(), ".config")), "spacestation", "agents")
+
+"The person's own agents, as `id => (name, command)`, in the order of their file. A line that is not one is passed over."
+function user_agents(file::AbstractString=user_agents_file())::Vector{Pair{String,Tuple{String,String}}}
+    out = Pair{String,Tuple{String,String}}[]
+    isfile(file) || return out
+    for line in eachline(file)
+        parts = split(replace(line, r"\s*#.*$" => ""), '|'; limit=3)
+        length(parts) == 3 || continue
+        id, name, command = strip.(parts)
+        (occursin(r"^[a-z][a-z0-9-]*$", id) && !isempty(command)) || continue
+        any(==(id) ∘ first, vcat(TERMINAL_AGENTS, LEGACY_AGENTS)) && continue   # the ones that are written out are not replaced
+        any(==(id) ∘ first, out) || push!(out, String(id) => (String(isempty(name) ? id : name), String(command)))
+    end
+    out
+end
+
+"Every agent a terminal can be started with: the three we know how to start, then the person's own."
+function terminal_agents()::Vector{Pair{String,String}}
+    path = get(user_env(), "PATH", get(ENV, "PATH", ""))
+    installed(program) = withenv(() -> Sys.which(program) !== nothing, "PATH" => path)
+    vcat(TERMINAL_AGENTS, filter(a -> installed(first(a)), LEGACY_AGENTS), [id => name for (id, (name, _)) in user_agents()])
+end

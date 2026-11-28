@@ -6,7 +6,7 @@ import UUIDs
 # what an agent is told through it, and the check it makes of a notebook file. What it does in a
 # browser (a tab at once, what is in front, a run behind it) is the shell walkthrough.
 
-const STATION_COMMANDS = ["guide", "context", "claude", "codex", "gemini", "new", "open", "show", "check", "id",
+const STATION_COMMANDS = ["guide", "context", "claude", "codex", "agy", "gemini", "agents", "new", "open", "show", "check", "id",
     "status", "run", "output", "figure", "interrupt", "restart", "notebooks", "servers"]
 
 notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), packages::Bool=false) = string(
@@ -59,7 +59,7 @@ end
 @testset "station: what an agent is started with" begin
     brief = "/somewhere/brief.md"
     fake = mktempdir()
-    for name in ("claude", "codex", "gemini")
+    for name in ("claude", "codex", "agy", "gemini", "mine")
         path = joinpath(fake, Sys.iswindows() ? name * ".exe" : name)
         write(path, "")
         Sys.iswindows() || chmod(path, 0o755)
@@ -79,12 +79,36 @@ end
         told = findfirst(startswith("developer_instructions="), codex.exec)
         @test told !== nothing && codex.exec[told-1] == "-c" && startswith(codex.exec[told], "developer_instructions=\"You are in a terminal of SpaceStation")
         @test !occursin('\n', codex.exec[told]) && endswith(codex.exec[told], "\"") && codex.exec[end] == "resume"
+        agy = Pluto.station_agent_command("agy", ["--model", "m"], joinpath("/somewhere", "agy", "AGENTS.md"))
+        @test agy.exec[2:end] == ["--add-dir", joinpath("/somewhere", "agy"), "--model", "m"]              # the brief, as the AGENTS.md of a folder added for the session
+        @test Pluto.station_agent_command("agy", ["models"], brief).exec[2:end] == ["models"]
         gemini = Pluto.station_agent_command("gemini", String[], brief)
         @test gemini.exec[2] == "-i" && occursin("station guide notebook", gemini.exec[3])
         @test Pluto.station_agent_command("gemini", ["fix the bug"], brief).exec[2:end] == ["fix the bug"]      # it was given its first message
     end
     withenv("PATH" => mktempdir()) do
         @test Pluto.station_agent_command("claude", String[], brief) === nothing                              # not installed
+    end
+
+    # the menu: the three we know how to start, the older Gemini CLI where it is installed, and the person's own
+    config = mktempdir()
+    mkpath(joinpath(config, "spacestation"))
+    write(joinpath(config, "spacestation", "agents"), """
+        # mine
+        mine | My Agent | mine --read {brief} --say {brief_text}
+        claude | Not Claude | something-else        # one of ours is not replaced
+        Bad Id | x | y
+        half a line
+        """)
+    lock(() -> (Pluto._user_env_cache[] = nothing), Pluto._user_env_lock)
+    withenv("XDG_CONFIG_HOME" => config, "PATH" => fake, "SPACESTATION_USER_ENV_FILE" => nothing) do
+        @test Pluto.user_agents() == ["mine" => ("My Agent", "mine --read {brief} --say {brief_text}")]
+        @test Pluto.terminal_agents() == ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity", "gemini" => "Gemini CLI", "mine" => "My Agent"]
+        own = Pluto.station_agent_command("mine --read {brief} --say {brief_text}", ["now"], brief)
+        @test own.exec[2:end] == ["--read", brief, "--say", Pluto.AGENT_BRIEF, "now"]
+    end
+    withenv("XDG_CONFIG_HOME" => mktempdir(), "PATH" => mktempdir(), "SPACESTATION_USER_ENV_FILE" => nothing) do
+        @test Pluto.terminal_agents() == ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity"]   # always offered: a missing one says how to get it
     end
 end
 
@@ -155,6 +179,10 @@ end
             @test !ispath(joinpath(dir, "pluto-collab"))
             @test read(joinpath(dir, "spacestation-agent", "brief.md"), String) == Pluto.AGENT_BRIEF
             @test sort(readdir(joinpath(dir, "spacestation-agent", "guide"))) == ["commands.md", "index.md", "notebook.md", "pluto.md", "run.md"]
+            # the folder an agent is given whole (Antigravity) holds the brief as its AGENTS.md, and nothing else
+            @test readdir(joinpath(dir, "spacestation-agent", "agy")) == ["AGENTS.md"]
+            @test read(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md"), String) == Pluto.AGENT_BRIEF
+            @test !iswritable(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md")) || Sys.iswindows()   # not an agent's to change
             @test Pluto.ensure_agent_tools() == dir                       # the same one again
             # the script reads its guide from beside itself, with no server
             @test occursin("Cell order", read(`$(joinpath(dir, "station")) guide notebook`, String))

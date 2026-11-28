@@ -215,7 +215,7 @@ function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=2
     # (on Windows it is `station.cmd`, beside `spacestation`: AgentSurface.jl)
     banner = string(
         "\e[1m🟢🟣🔴 SpaceStation\e[0m — the notebooks of this folder are live in your browser.\r\n",
-        "An agent that knows its way here:  \e[36mstation claude\e[0m  ·  \e[36mstation codex\e[0m  ·  \e[36mstation gemini\e[0m\r\n",
+        "An agent that knows its way here:  \e[36mstation claude\e[0m  ·  \e[36mstation codex\e[0m  ·  \e[36mstation agy\e[0m\r\n",
         "Any other agent: tell it to run  \e[36mstation guide\e[0m\r\n\r\n",
     )
     # The process that owns this terminal and the page around it (a hub, or this server itself), and
@@ -597,7 +597,9 @@ function handle_terminal_websocket(ws, session::ServerSession, query::Dict{Strin
     # fixed set and never sends shell text; and it is typed, so the person sees how it was started,
     # can start it the same way by hand, and has their shell back when the agent ends.
     agent = get(query, "agent", "")
-    if run === nothing && any(==(agent) ∘ first, TERMINAL_AGENTS)
+    # (an id is letters, digits and dashes: one of ours, or one from the person's own list, which
+    # `station` reads; a name it does not know it says so, in the terminal)
+    if run === nothing && occursin(r"^[a-z][a-z0-9-]{0,40}$", agent)
         run = "station " * agent
     end
     # `attach=1`: the page is coming back to a terminal it takes to exist (after a reload, a dropped
