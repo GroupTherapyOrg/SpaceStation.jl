@@ -431,9 +431,6 @@ await step("terminal: the command its banner names is there to run", true, async
     return r.rows.slice(-3)
 })
 await step("station guide: what an agent needs to know is there to read", true, async () => {
-    await focus_terminal()
-    await page.keyboard.type(win ? "clear" : "clear")
-    await page.keyboard.press("Enter")
     const r = await station("guide notebook", "done-guide")
     expect(r.rc === 0 && r.rows.some((t) => t.includes("station check <notebook.jl>")), `the guide did not print: ${JSON.stringify(r.rows.slice(-8))}`)
     return r.rows.length
