@@ -1164,7 +1164,7 @@ function _mark_remote_ready!(r::RemoteSession, local_port::Integer, remote_port:
     remote = (port=remote_port, secret=String(secret))
     r.local_port = local_port
     r.secret = remote.secret
-    # a local connection file so pluto-collab and agents reach the REMOTE workspace transparently
+    # a local connection file so `station` and agents reach the REMOTE workspace transparently
     try
         dir = collab_registry_dir()
         mkpath(dir)

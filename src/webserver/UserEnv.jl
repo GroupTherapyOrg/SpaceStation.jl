@@ -9,6 +9,29 @@
 # to a file on the node before it cuts it down (`env -0`), and names the file in
 # SPACESTATION_USER_ENV_FILE. Without the variable this is simply the process environment.
 
+# A server can be started from inside another program's session: an agent is asked to start
+# SpaceStation, and does it from its own shell. That shell's environment names the agent's session
+# (its id, the socket and token it is messaged through, that whatever runs in it is a child of it),
+# and everything a server starts would inherit that: a Claude Code started in a SpaceStation terminal
+# took itself for a child of the session that had started the server, and said "Transcript saving
+# is off". These belong to one session of one program and are never passed on. (What a person SETS
+# for such a program, like CLAUDE_CONFIG_DIR or an API key, is theirs and stays.)
+const FOREIGN_SESSION_VARIABLES = Set{String}([
+    "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT",
+    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SSE_PORT", "ENABLE_IDE_INTEGRATION",
+    "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
+])
+
+"Take the session of whatever program started this server out of its environment, once, before it starts anything."
+function forget_foreign_session!()
+    for name in FOREIGN_SESSION_VARIABLES
+        haskey(ENV, name) && delete!(ENV, name)
+    end
+end
+
 const _user_env_cache = Ref{Union{Nothing,Dict{String,String}}}(nothing)
 const _user_env_lock = ReentrantLock()
 
@@ -34,9 +57,9 @@ function user_env()::Dict{String,String}
                 @warn "SpaceStation: the saved user environment could not be read; terminals and notebooks get this server's own, reduced environment" file error = sprint(showerror, e) maxlog = 1
                 nothing
             end
-            _user_env_cache[] === nothing && return Dict{String,String}(ENV) # not cached: ENV can change
+            _user_env_cache[] === nothing && return filter!(p -> first(p) ∉ FOREIGN_SESSION_VARIABLES, Dict{String,String}(ENV)) # not cached: ENV can change
         end
-        copy(_user_env_cache[])
+        filter!(p -> first(p) ∉ FOREIGN_SESSION_VARIABLES, copy(_user_env_cache[]))
     end
 end
 

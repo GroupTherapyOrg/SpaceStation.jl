@@ -27,11 +27,12 @@ end
 function main(args)
     args = filter(a -> a != "--", collect(String, args))
 
-    # `spacestation collab …` — the cross-platform agent CLI (works where bash/curl don't, e.g. a
-    # Windows PowerShell terminal). Dispatched before the launch parsing so `collab` is never
-    # mistaken for a folder to open.
+    # `spacestation collab …` was the agents' command before there was `station`, which is on PATH
+    # beside this one and does all of it. Said, and not run: two names for one thing is how an
+    # agent's instructions go stale.
     if !isempty(args) && args[1] == "collab"
-        return collab_cli_main(args[2:end], pwd())
+        println(stderr, "`spacestation collab` is now `station`:  station $(join(args[2:end], " "))")
+        return 2
     end
 
     if "--help" in args || "-h" in args
@@ -45,20 +46,20 @@ function main(args)
           spacestation --port <n>         pick a port
           spacestation --autorun          classic Pluto reactivity (default is lazy/collab mode)
           spacestation --no-browser       don't open the browser
-          spacestation --agents-md        seed the workspace's AGENTS.md/CLAUDE.md collab block
-                                       (default: only REFRESH the block where it already exists —
-                                       a fresh folder is never touched; --no-agents-md disables
-                                       even that). Seeded files are added to .git/info/exclude,
-                                       so git status stays clean either way.
-          spacestation collab <cmd> …     talk to a live session from any terminal (status / run
-                                       --stale / output / figure / …); cross-platform, no bash needed.
-                                       See: spacestation collab help
+          spacestation --agents-md        write a short note into the workspace's AGENTS.md and
+                                       CLAUDE.md that points an agent at `station guide` (for agents
+                                       that are not started in a workspace's terminal). Never
+                                       written unasked; where it is, it is kept current, and
+                                       --no-agents-md stops that. Kept out of git status.
 
-        In lazy mode (the default), file edits — yours or an agent's — mark cells stale
-        instead of running them; outputs are cached in <notebook>.jl.pluto-cache.toml and
-        survive restarts. The `pluto-collab` CLI is installed on your PATH next to `spacestation`,
-        and any terminal opened inside SpaceStation exports SPACESTATION_PORT / SPACESTATION_SECRET so a
-        coding agent's `pluto-collab` targets this live session automatically.
+        In lazy mode (the default), a change to a notebook's file, yours or an agent's, marks cells
+        stale instead of running them; outputs are cached in <notebook>.jl.pluto-cache.toml and
+        survive restarts.
+
+        Agents: every terminal of a workspace has `station`, the command an agent works with the
+        live notebooks through. `station claude`, `station codex` and `station gemini` start that
+        agent already knowing where it is; any other agent only needs to be told to run
+        `station guide`. Nothing has to be set up, and nothing is written into your project.
         """)
         return 0
     end

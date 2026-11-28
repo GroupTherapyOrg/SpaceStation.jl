@@ -187,7 +187,7 @@ additions into remote code execution: the `/terminal` WebSocket (an interactive 
 The robust signal a browser cannot forge from another origin is the `Origin` header: it always
 reflects the page that initiated the request, and script cannot set it. So:
 
-  • No `Origin` header → allow. Non-browser clients (the `pluto-collab` CLI, `curl`, native
+  • No `Origin` header → allow. Non-browser clients (the `station` command, `curl`, native
     WebSocket libraries) don't send one, and they are not a CSRF vector — they must still present
     the secret. A browser NEVER omits `Origin` on a WebSocket handshake or a cross-origin fetch.
   • `Origin` present → its authority (host:port) must equal the request's `Host`. The legitimate

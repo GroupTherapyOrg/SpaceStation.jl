@@ -1,22 +1,31 @@
 ###
-# The agent surface: make the `pluto-collab` CLI PRESENT and DISCOVERABLE so any terminal-based
-# coding agent in a SpaceStation session "just works" — no MCP, no plugins, no skills.
+# The agent surface: an agent in a terminal of a SpaceStation workspace knows where it is and can
+# work with the notebooks the person sees, with nothing set up. No MCP server, no plugin, and no
+# file written into the person's project.
 #
-#  1. ACCESS. `pluto-collab` is a tiny bundled shell script. `Pkg.Apps.add` installs only the
-#     `spacestation` Julia entrypoint, so on startup we drop the script next to `spacestation` on PATH
-#     (the apps bin dir, which the user already has on PATH to run `spacestation` at all).
-#  2. CONNECTION. The integrated terminal exports SPACESTATION_PORT / SPACESTATION_SECRET /
-#     SPACESTATION_WORKSPACE, so a tool targets THIS live server with zero discovery (and no
-#     ambiguity when several servers run).
-#  3. UNDERSTANDING (on by default; opt out with SPACESTATION_AGENTS_MD=0 or --no-agents-md). Drop a
-#     managed collab section into the workspace's AGENTS.md and CLAUDE.md — the file conventions
-#     coding agents already read. Idempotent (only its own marked block is touched).
+#  1. ONE COMMAND. `station` (bin/station, a shell script; station.cmd on Windows) is on the PATH of
+#     every terminal a workspace starts, and it is put beside `spacestation` too, for any other
+#     terminal on the machine. Starting it costs nothing.
+#  2. THE CONNECTION. A workspace's terminal has SPACESTATION_PORT / SPACESTATION_SECRET (the
+#     workspace's server) and SPACESTATION_HUB_PORT / SPACESTATION_HUB_SECRET / SPACESTATION_TERMINAL
+#     (the server that owns the terminal and the page around it, and which terminal this is) in its
+#     environment, so `station` reaches the right server, and the right browser tab, without looking.
+#  3. WHAT IT IS TOLD. A brief of a dozen lines, given to an agent in its own instructions when it
+#     is started through `station claude | codex | gemini`, and a guide it reads when it needs it
+#     (`station guide <topic>`). See "what an agent is told" below.
+#
+# What there was before: a second command, `pluto-collab` (taken away from where an earlier version
+# put it), and a long block written into the workspace's AGENTS.md and CLAUDE.md. The block is now
+# three lines that name `station guide`, and it is only ever written where it already is or where
+# it was asked for.
 ###
 
-# The pluto-collab script, embedded at precompile so it ships even when installed purely as an app.
-const _PLUTO_COLLAB_PATH = normpath(joinpath(@__DIR__, "..", "bin", "pluto-collab"))
-isfile(_PLUTO_COLLAB_PATH) && include_dependency(_PLUTO_COLLAB_PATH)
-const PLUTO_COLLAB_SCRIPT = isfile(_PLUTO_COLLAB_PATH) ? read(_PLUTO_COLLAB_PATH, String) : ""
+import SHA
+
+# The script, embedded when the package is compiled, so that it is there however the package was installed.
+const _STATION_SCRIPT_PATH = normpath(joinpath(@__DIR__, "..", "bin", "station"))
+isfile(_STATION_SCRIPT_PATH) && include_dependency(_STATION_SCRIPT_PATH)
+const STATION_SCRIPT = isfile(_STATION_SCRIPT_PATH) ? read(_STATION_SCRIPT_PATH, String) : ""
 
 "The directory where `Pkg.Apps` installs app launchers — the same dir that holds the `spacestation` executable, and which the user already has on PATH."
 apps_bin_dir() = joinpath(first(DEPOT_PATH), "bin")
@@ -61,132 +70,82 @@ function neutralize_app_load_path_pin!()
     return
 end
 
-"""
-    ensure_pluto_collab_installed() -> String | Nothing
+"Write `text` to `path` unless that is what is there. Executable when asked."
+function _put_file(path::AbstractString, text::AbstractString; executable::Bool=false)
+    if !(isfile(path) && read(path, String) == text)
+        mkpath(dirname(path))
+        write(path, text)
+    end
+    executable && chmod(path, 0o755)
+    nothing
+end
 
-Drop the bundled `pluto-collab` CLI next to the `spacestation` app so it's on PATH everywhere
-`spacestation` is (external terminals and the integrated terminal alike). Idempotent and
-best-effort: only writes when missing or changed, and never throws.
+"A `pluto-collab` that an earlier SpaceStation put on PATH: its own script, or its Windows shim. Not a file of that name from anywhere else."
+function _is_our_old_command(path::AbstractString)::Bool
+    isfile(path) || return false
+    text = try read(path, String) catch; return false end
+    occursin("pluto-collab — talk to a LIVE SpaceStation server", text) || occursin("SpaceStation.collab_cli_main", text)
+end
+
 """
-function ensure_pluto_collab_installed()
-    isempty(PLUTO_COLLAB_SCRIPT) && return nothing
+    ensure_station_installed() -> String | Nothing
+
+Put `station`, and what it tells an agent, next to the `spacestation` app, so that it is on PATH in
+every terminal where `spacestation` is (the terminals of a workspace have it in any case, see
+`ensure_agent_tools`). The command it replaces, `pluto-collab`, is taken away from there when it is
+the one an earlier version installed. Only writes what is missing or changed, and never throws.
+"""
+function ensure_station_installed()
+    isempty(STATION_SCRIPT) && return nothing
     # A server that is being tried out beside the one in use (a development copy) must not replace
     # the command the other one installed: both would then run this one's script.
     get(ENV, "SPACESTATION_KEEP_APP_BIN", "") == "1" && return nothing
     try
         bindir = apps_bin_dir()
         isdir(bindir) || mkpath(bindir)
+        for old in ("pluto-collab", "pluto-collab.cmd")
+            _is_our_old_command(joinpath(bindir, old)) && rm(joinpath(bindir, old); force=true)
+        end
+        for (name, text) in agent_tool_files()
+            name == "station" || _put_file(joinpath(bindir, name), text)
+        end
         if Sys.iswindows()
             # The script is bash and curl. On Windows the same command is a `.cmd` that runs the
-            # built-in form (collab_cli.jl) with this very Julia and environment, so the name every
-            # banner, AGENTS.md and agent uses works in PowerShell and cmd. The bash file is NOT put
-            # beside it: a file without an extension on PATH is what PowerShell finds first, and it
-            # answers with "How do you want to open this file?".
-            rm(joinpath(bindir, "pluto-collab"); force=true)
-            dest = joinpath(bindir, "pluto-collab.cmd")
+            # built-in form (station_cli.jl) with this very Julia and environment, so the name every
+            # banner and agent uses works in PowerShell and cmd. The bash file is NOT put beside it:
+            # a file without an extension on PATH is what PowerShell finds first, and it answers
+            # with "How do you want to open this file?".
+            rm(joinpath(bindir, "station"); force=true)
+            dest = joinpath(bindir, "station.cmd")
             julia = joinpath(Sys.BINDIR, "julia.exe")
             project = something(Base.active_project(), "")
-            shim = "@echo off\r\n\"$(julia)\" --startup-file=no --history-file=no --project=\"$(dirname(project))\" -e \"import SpaceStation; exit(SpaceStation.collab_cli_main(String.(ARGS), pwd()))\" -- %*\r\n"
-            (isfile(dest) && read(dest, String) == shim) || write(dest, shim)
+            _put_file(dest, "@echo off\r\n\"$(julia)\" --startup-file=no --history-file=no --project=\"$(dirname(project))\" -e \"import SpaceStation; exit(SpaceStation.station_cli_main(String.(ARGS), pwd()))\" -- %*\r\n")
             return dest
         end
-        dest = joinpath(bindir, "pluto-collab")
-        if !isfile(dest) || read(dest, String) != PLUTO_COLLAB_SCRIPT
-            write(dest, PLUTO_COLLAB_SCRIPT)
-            chmod(dest, 0o755)
-        end
+        dest = joinpath(bindir, "station")
+        _put_file(dest, STATION_SCRIPT; executable=true)
         return dest
     catch
         return nothing
     end
 end
 
-# --- the opt-in AGENTS.md / CLAUDE.md collab section ---
+# --- the block in AGENTS.md / CLAUDE.md, for agents that are not started in a workspace's terminal ---
 
 const _AGENTS_BEGIN = "<!-- SPACESTATION:BEGIN (managed — this block is regenerated by SpaceStation; edit outside it) -->"
 const _AGENTS_END = "<!-- SPACESTATION:END -->"
 const _LEGACY_AGENTS_BEGIN = "<!-- PLUTOSPACE:BEGIN (managed — this block is regenerated by SpaceStation; edit outside it) -->"
 const _LEGACY_AGENTS_END = "<!-- PLUTOSPACE:END -->"
 
+# A few lines, and no more: what an agent needs is in `station guide`, which is always the one for
+# the version that is running. A long text here was a copy that went stale in every project it was
+# written into, and it was read into the context of every session whether notebooks came up or not.
 const _AGENTS_BODY = """
-## Working on Pluto notebooks
+## Pluto notebooks (SpaceStation)
 
-**Almost everything you do in a notebook is plain Julia coding you already know how to do** —
-writing functions, wrangling data, fixing bugs, making plots, refactoring. A Pluto notebook is just
-a **plain Julia file** (`*.jl` starting with `### A Pluto.jl notebook ###`); **edit it with your
-normal file tools** (Read/Edit/Write the `.jl` directly). There is no special API for changing a
-notebook, and `pluto-collab` (below) is only for *running* your edits, not for making them. Do not
-overthink it: it's ordinary Julia in ordinary cells.
-
-The only Pluto-specific parts are a few lightweight conventions wrapped around that Julia code —
-learn them so your edits land in the right cell and stay valid:
-
-- **Cells** are delimited by `# ╔═╡ <uuid>` markers. A cell's code runs from its marker to the next
-  one. The `<uuid>` is that cell's stable id (a v4 UUID) — used everywhere else in the file.
-- **Cell order and fold state** live in the `# ╔═╡ Cell order:` block at the END of the file. It
-  lists every cell's UUID in the order it appears in the notebook, each line prefixed by a pipe that
-  sets whether that cell's **code (its input) is shown or folded**:
-  - `# ╠═<uuid>` → code **shown**
-  - `# ╟─<uuid>` → code **hidden / folded** (input collapsed; the normal state for Markdown / prose
-    cells, which then display only their rendered output)
-- The **Cell order block is authoritative** for display order — not where the `# ╔═╡ <uuid>`
-  definition physically sits above.
-
-### How to make common changes (edit the `.jl`)
-
-- **Show or hide a cell's code:** flip that cell's prefix in the Cell order block between `╠═` (show)
-  and `╟─` (fold). Do not touch the cell's code — this only changes visibility.
-- **Move / reorder a cell:** move its `# ╠═<uuid>` (or `# ╟─<uuid>`) line up or down within the Cell
-  order block to the new position. That is what reorders it. (Keeping the `# ╔═╡ <uuid>` definitions
-  in the same order is tidy but the Cell order block is what actually decides.)
-- **Add a cell:** add a `# ╔═╡ <new-uuid>` block with the code, AND a matching `# ╠═<new-uuid>`
-  (or `# ╟─<new-uuid>`) line at the right spot in the Cell order block. Any fresh unique UUID works.
-- **Delete a cell:** remove BOTH its `# ╔═╡ <uuid>` code block AND its line in the Cell order block.
-- **Cell metadata** (optional) sits on `# ╠═╡ key = value` lines directly after the `# ╔═╡ <uuid>`
-  marker — e.g. `disabled = true`, `skip_as_script = true`, `always_stale = true`. A `disabled` cell
-  additionally has its code wrapped in `#=╠═╡ … ╠═╡ =#`.
-
-Pluto is **reactive**: what runs, and in what order, follows variable dependencies (topological), not
-file order — and each variable/function is defined in exactly **one** cell (duplicate definitions
-error; wrap multiple statements in a `begin … end` or `let … end` block). So reordering or folding
-cells never changes what executes, only how the notebook reads.
-
-**Bottom line:** write Julia the way you always do. The only extra habits are — keep each definition
-in one cell, put multi-statement cells in `begin`/`let` blocks, and when you add, remove, or move a
-cell, update the `# ╔═╡ Cell order:` block to match.
-
-### Running your edits (live collaborative session)
-
-Notebooks here may be OPEN in a live lazy-mode SpaceStation server shared with a human. Editing the
-`.jl` marks the changed cells **stale** — nothing runs until asked. Their dependents run through
-normal Pluto reactivity when those changed cells are explicitly run,
-and the human sees the staleness in their browser within ~1s. To apply your changes:
-
-- `pluto-collab status <nb.jl>` — per-cell state (stale / cold / errored / output).
-- `pluto-collab run <nb.jl> --stale` — run exactly what's outdated (blocks; exit 1 on error).
-  **Never re-run the whole notebook.**
-- `pluto-collab restart <nb.jl>` — restart the kernel and re-run everything. Use ONLY to recover a
-  **dead/exited worker** ("Process exited" / `TerminatedWorkerException`); interrupt/run can't revive one.
-- Every cell's output is also mirrored in `<nb.jl>.pluto-cache.toml` (plain TOML; a deletable cache
-  you can read without running anything).
-
-**Live-concurrency guarantees** (server-enforced — parallel agents and a human can work at once):
-
-- Concurrent `run` requests are serialized per notebook; the second recomputes staleness after the
-  first finishes, so nothing ever double-executes.
-- Editing a cell WHILE it is running is safe: the edit stays pending/stale (outputs are keyed to the
-  code that actually ran) — `status` afterwards shows it, `run --stale` applies it.
-- A `restart` while another restart is in flight is refused ("already in progress") — poll `status`.
-- One caveat: a human's browser edit saves the whole `.jl`; an agent write landing in that same
-  instant can be overwritten (the server logs a warning when it happens). Running `status` right
-  after your edit confirms the server picked it up.
-
-`pluto-collab` is on your PATH. Inside a SpaceStation terminal the live server is in
-`SPACESTATION_PORT` / `SPACESTATION_SECRET`, so `pluto-collab` targets it automatically.
-
-`pluto-collab` needs bash/curl (Unix). On Windows — or anywhere those are missing — use the
-identical built-in form `spacestation collab <command> …` (same commands, arguments, and exit
-codes; no external dependencies).
+The `.jl` files here that start with `### A Pluto.jl notebook ###` are Pluto notebooks, open live in
+SpaceStation. Before you change one, run `station guide` (it is on PATH): it says how the file is
+laid out and how to run what you changed (`station run <notebook.jl> --stale`) and see the result.
 """
 
 _agents_block() = string(_AGENTS_BEGIN, "\n\n", strip(_AGENTS_BODY), "\n\n", _AGENTS_END, "\n")
@@ -260,7 +219,7 @@ end
 
 """
 When a folder workspace is open, refresh its AGENTS.md/CLAUDE.md collab section so any coding agent
-discovers the pluto-collab workflow.
+finds `station guide`.
 
 **Refresh-only by default** (issue #73): a fresh folder is NEVER seeded silently — people who
 don't use AI agents shouldn't find generated files in `git status` just for opening a project.
@@ -294,17 +253,14 @@ function maybe_write_agents_md(session)
     return
 end
 
-import SHA
-
 # --- what an agent is told, without a file in the workspace --------------------------------------
 #
 # An agent that is started in a SpaceStation terminal should know where it is from its first
 # prompt, and the person should not have to set anything up for that: no MCP server to configure, no
 # AGENTS.md written into their project. Three things do it, and they are the same for every agent:
 #
-#  1. ONE command, `station`, in every terminal of a workspace. It is a small shell script (this
-#     package's `bin/pluto-collab`, which it also still answers to): starting it costs nothing, where
-#     `spacestation collab …` costs a Julia start each time.
+#  1. ONE command, `station`, in every terminal of a workspace. It is a small shell script
+#     (`bin/station`): starting it costs nothing.
 #  2. A BRIEF: a dozen lines that say what this place is and name the command. `station claude`,
 #     `station codex` and `station gemini` start that agent with the brief in its instructions,
 #     through the agent's own way of being given some for one session. Nothing is written anywhere.
@@ -320,27 +276,36 @@ const AGENT_BRIEF = """
 You are in a terminal of SpaceStation, a notebook IDE for Pluto.jl (reactive Julia notebooks). The person you work with has this folder open in their browser, with this terminal in it, and sees its notebooks live: what you change in a notebook shows there within a second.
 
 - A notebook is a plain `.jl` file that starts with `### A Pluto.jl notebook ###`. Change it with your ordinary file tools. A changed cell is only marked stale; nothing runs until it is asked to.
-- `{{station}}` is the command for the rest, and it is on PATH here:
-    {{station}} new <notebook.jl>            make an empty notebook, opened in their browser
-    {{station}} open <file>                  open a notebook (or any file) as a tab in their browser
-    {{station}} status <notebook.jl>         every cell: its id, state (stale, errored, …) and output
-    {{station}} run <notebook.jl> --stale    run what changed, and what depends on it. Never the whole notebook.
-    {{station}} output <notebook.jl> --cell <id>     one cell's whole output; `figure` writes its image to a file
-- Before you first write to a notebook file, run `{{station}} guide notebook`: its layout has rules (cell markers, the cell order at the end, one definition per cell) and a notebook that breaks them does not open. `{{station}} guide` lists what else there is.
+- `station` is the command for the rest, and it is on PATH here:
+    station context                        what the person is looking at now: the notebook in front, the cell their cursor is in, what they selected. Run it when they say "this cell", "this notebook", "here".
+    station new <notebook.jl>              make an empty notebook, opened in their browser
+    station open <file>                    open a notebook (or any file) as a tab in their browser
+    station show <notebook.jl> --cell <id> bring a cell in front of them, to point at it
+    station check <notebook.jl>            after you changed a notebook file: does it still open, and can it run? Runs nothing.
+    station status <notebook.jl>           every cell: its id, state (stale, errored, …) and output
+    station run <notebook.jl> --stale      run what changed, and what depends on it. Never the whole notebook.
+    station output <notebook.jl> --cell <id>   one cell's whole output; `figure` writes its image to a file you can look at
+- Before you first write to a notebook file, run `station guide notebook`: its layout has rules (cell markers, the cell order at the end, one definition per cell), and a notebook that breaks them does not open. `station guide` lists what else there is.
+- The loop that works: change the file, `station check`, `station run --stale`, read `station status`, and say what came of it.
+- All of this is how the place works, not how the person wants their notebooks written. Their own instructions (and the way the notebooks here are already written) decide style, structure and what to build.
 """
 
 const AGENT_GUIDE = Dict{String,String}(
     "index" => """
     SpaceStation: what an agent needs to know. Read a topic when you need it.
+    (It says how notebooks and the tools here work. How a notebook should be written, how it is
+    organised and what goes in it is the person's to say, and theirs comes first.)
 
-      {{station}} guide notebook    the notebook file: cells, their order, how to add, move and remove one
-      {{station}} guide pluto       how Pluto differs from a script: reactivity, one definition per cell, packages
-      {{station}} guide run         running what you changed, reading outputs and figures, recovering a dead process
-      {{station}} guide commands    every command of `{{station}}`
+      station guide notebook    the notebook file: cells, their order, how to add, move and remove one
+      station guide pluto       how Pluto differs from a script: reactivity, one definition per cell, packages
+      station guide run         running what you changed, reading outputs and figures, recovering a dead process
+      station guide commands    every command of `station`
 
     The short of it: a notebook is a plain `.jl` file, changed with ordinary file tools; a change marks
-    cells stale; `{{station}} run <notebook.jl> --stale` runs them; `{{station}} status <notebook.jl>` shows
-    what came of it. `{{station}} open <file>` puts a file in front of the person, in their browser.
+    cells stale; `station check <notebook.jl>` says whether the file is still right;
+    `station run <notebook.jl> --stale` runs what changed; `station status <notebook.jl>` shows what
+    came of it. `station context` says what the person is looking at, and `station open <file>` puts
+    a file in front of them, in their browser.
     """,
     "notebook" => """
     The notebook file
@@ -359,7 +324,7 @@ const AGENT_GUIDE = Dict{String,String}(
         # ╠═3e1f0c2a-7d4b-4c1e-9a52-0b6d8f1e2a31
 
     - A cell runs from its `# ╔═╡ <uuid>` marker to the next marker. The uuid is the cell's id (any
-      fresh v4 UUID), the same one everywhere in the file and in `{{station}} status`.
+      fresh v4 UUID), the same one everywhere in the file and in `station status`.
     - The `# ╔═╡ Cell order:` block at the END decides the order the cells are SHOWN in, one line per
       cell: `# ╠═<uuid>` with its code shown, `# ╟─<uuid>` with its code folded (the usual state for
       a Markdown cell, of which only the result is then seen). Where a cell's code stands in the file
@@ -378,8 +343,11 @@ const AGENT_GUIDE = Dict{String,String}(
     the file (`PLUTO_PROJECT_TOML_CONTENTS`, `PLUTO_MANIFEST_TOML_CONTENTS`) as they are: Pluto
     writes them.
 
-    `{{station}} new <notebook.jl>` makes a correct empty one, and `{{station}} open` says so at once when a
-    file does not load. After a change, `{{station}} status <notebook.jl>` shows whether the server took it.
+    `station new <notebook.jl>` makes a correct empty one, and `station id 3` prints three fresh ids
+    for cells you add. After EVERY change to a notebook file, run `station check <notebook.jl>`: it
+    reads the file without running anything and names each mistake with its cell (a cell missing from
+    the order block, an id used twice, a cell that does not parse or holds two expressions, a name
+    defined in two cells, cells that need each other in a circle).
     """,
     "pluto" => """
     How a Pluto notebook differs from a script
@@ -401,7 +369,10 @@ const AGENT_GUIDE = Dict{String,String}(
       person can move it; from here its value is its default.
     - What a cell shows is the value of its expression. End a cell with `;` or `nothing` to show
       nothing. `println` goes to a log under the cell, not to its output.
-    - Long computations belong in their own cell, so that changing something else does not run them again.
+    - A cell that takes long is run again whenever something it reads changes: what is slow is
+      usually kept apart from what is changed often.
+    - A first `using` of a package can take minutes (it is installed and compiled). `station run`
+      waits for it; that is not a hang.
     """,
     "run" => """
     Running what you changed
@@ -409,20 +380,20 @@ const AGENT_GUIDE = Dict{String,String}(
     The notebooks here are open in a live server that the person watches in their browser. Changing
     the `.jl` marks the changed cells STALE; nothing runs by itself.
 
-      {{station}} status <notebook.jl>            every cell: id, state (STALE, COLD, ERRORED, …), a digest of its output
-      {{station}} run <notebook.jl> --stale       run what is stale and what depends on it. Waits. Exit 1 when a cell errored.
-      {{station}} run <notebook.jl> --cell <id>   run these cells (and what depends on them)
-      {{station}} output <notebook.jl> --cell <id>     one cell's whole output, not cut short
-      {{station}} figure <notebook.jl> --cell <id> [--out f.png]   its image, as a file you can look at
-      {{station}} interrupt <notebook.jl>         stop what is running
-      {{station}} restart <notebook.jl>           a new process, and everything run again
+      station status <notebook.jl>            every cell: id, state (STALE, COLD, ERRORED, …), a digest of its output
+      station run <notebook.jl> --stale       run what is stale and what depends on it. Waits. Exit 1 when a cell errored.
+      station run <notebook.jl> --cell <id>   run these cells (and what depends on them)
+      station output <notebook.jl> --cell <id>     one cell's whole output, not cut short
+      station figure <notebook.jl> --cell <id> [--out f.png]   its image, as a file you can look at
+      station interrupt <notebook.jl>         stop what is running
+      station restart <notebook.jl>           a new process, and everything run again
 
     - Never run the whole notebook to apply a change: `--stale` runs exactly what needs it.
     - `restart` is only for a process that has DIED ("Process exited", TerminatedWorkerException).
       It costs every computation in the notebook.
-    - A notebook has to be open in the server for these: `{{station}} open <notebook.jl>` opens it (and
-      shows it to the person). COLD means its outputs are from an earlier session and it has not run
-      in this one: `run --stale` runs what is needed.
+    - A notebook that is not open yet is opened by these commands (it appears as a tab in the
+      person's browser, behind what they are reading). COLD means its outputs are from an earlier
+      session and it has not run in this one: `run --stale` runs what is needed.
     - Outputs are also kept in `<notebook.jl>.pluto-cache.toml`, readable without a server.
 
     You and the person can work at once. Runs of one notebook wait for each other, so nothing runs
@@ -432,23 +403,39 @@ const AGENT_GUIDE = Dict{String,String}(
     shows whether it is there.
     """,
     "commands" => """
-    {{station}}: every command
+    station: every command
 
-      {{station}} guide [topic]                         this guide
-      {{station}} new <notebook.jl>                     an empty notebook, opened in the person's browser
-      {{station}} open <file>                           a notebook or any file, as a tab in their browser
-      {{station}} status <notebook.jl> [--json]         per cell: id, state, output digest
-      {{station}} output <notebook.jl> --cell <id> [--json]
-      {{station}} figure <notebook.jl> --cell <id> [--out <file>]
-      {{station}} run <notebook.jl> --stale | --cell <id>…
-      {{station}} interrupt <notebook.jl>
-      {{station}} restart <notebook.jl>
-      {{station}} notebooks                             the notebooks that are open
-      {{station}} claude | codex | gemini [arguments]   start that agent with this guide's brief in its instructions
+      For an agent
+        station guide [topic]                       this guide
+        station context [--json]                    what the person is looking at: the tab in front, the cell the
+                                                    cursor is in (id and code), what is selected, the open tabs
+        station claude | codex | gemini [args…]     start that agent with the brief of this guide in its instructions
 
-    Exit codes: 0 fine, 1 a cell errored, 2 no server, not open, or a wrong argument.
-    `new` and `open` work in a terminal of a SpaceStation workspace (they reach the browser tab that
-    terminal is in). The others work from any terminal on the machine.
+      Notebooks
+        station new <notebook.jl>                   an empty notebook, opened in the person's browser
+        station open <file>                         a notebook, or any file, as a tab in their browser, in front
+        station show <notebook.jl> [--cell <id>]    bring it in front of them, at that cell (it is marked for a moment)
+        station check <notebook.jl>                 the file's layout and code, checked without running: exit 1 on a problem
+        station id [n]                              n fresh cell ids
+
+      Running
+        station status <notebook.jl> [--json]       per cell: id, state, output digest
+        station run <notebook.jl> --stale | --cell <id>…
+        station output <notebook.jl> --cell <id> [--json]
+        station figure <notebook.jl> --cell <id> [--out <file>]
+        station interrupt <notebook.jl>
+        station restart <notebook.jl>
+
+      Servers
+        station notebooks                           the notebooks that are open
+        station servers                             the live servers on this machine
+
+    Exit codes: 0 fine, 1 a cell errored or `check` found a problem, 2 no server, not open, or a wrong argument.
+
+    `context`, `new`, `open` and `show` reach the browser tab a terminal is in, so they work in a
+    terminal of a SpaceStation workspace. The others work from any terminal on the machine. A
+    notebook that is not open yet is opened by `status`, `run` and the like when they are run in its
+    workspace's terminal: it appears as a tab, without taking the person away from what they read.
     """,
 )
 
@@ -457,8 +444,7 @@ _guide_text(s::AbstractString) = join((startswith(l, "    ") ? l[5:end] : l for 
 
 "What goes beside the `station` script: file name (relative) => its text."
 function agent_tool_files()::Vector{Pair{String,String}}
-    files = Pair{String,String}["station" => PLUTO_COLLAB_SCRIPT, "pluto-collab" => PLUTO_COLLAB_SCRIPT,
-        joinpath("spacestation-agent", "brief.md") => AGENT_BRIEF]
+    files = Pair{String,String}["station" => STATION_SCRIPT, joinpath("spacestation-agent", "brief.md") => AGENT_BRIEF]
     for topic in sort!(collect(keys(AGENT_GUIDE)))
         push!(files, joinpath("spacestation-agent", "guide", topic * ".md") => _guide_text(AGENT_GUIDE[topic]))
     end
@@ -478,7 +464,7 @@ one machine each have their own, and neither changes the other's under a running
 `nothing` where there is no such script (Windows, for now).
 """
 function ensure_agent_tools()::Union{Nothing,String}
-    (Sys.iswindows() || isempty(PLUTO_COLLAB_SCRIPT)) && return nothing
+    (Sys.iswindows() || isempty(STATION_SCRIPT)) && return nothing
     lock(_AGENT_TOOLS_LOCK) do
         _AGENT_TOOLS_DIR[] === nothing || return _AGENT_TOOLS_DIR[]
         try

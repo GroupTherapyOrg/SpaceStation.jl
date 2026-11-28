@@ -87,7 +87,7 @@ _json(x::Vector{<:Pair}) = "{" * join(("$(_json_string(String(first(p)))):$(_jso
 # on the node's own disk (CollabRemote.jl), because ~/.local/state is on the shared, stalling \$HOME and
 # this directory is walked and read by a hub that must never wait on that filesystem (PinCode.jl says
 # why one waiting thread is the whole process). Its own variable, so that the terminals a server
-# starts — which inherit it, and whose pluto-collab must find these files — do not also move every
+# starts — which inherit it, and whose `station` must find these files — do not also move every
 # other program's state (shell and editor histories) off \$HOME.
 function collab_registry_dir()
     base = get(ENV, "SPACESTATION_STATE_HOME", "")
@@ -141,7 +141,7 @@ end
 
 """
 Where connection files lived before SPACESTATION_STATE_HOME, when that variable has moved them
-(`nothing` otherwise). An older client (another laptop, pluto-collab in a plain ssh shell) only
+(`nothing` otherwise). An older client (another laptop, `station` in a plain ssh shell) only
 looks there; not finding this server, it would start a second one next to
 it. So a server ANNOUNCES itself there as well: once, at start, before it serves anything (a hang
 on that filesystem then only delays the start), and never again; later rewrites go to the
@@ -779,7 +779,7 @@ function register_collab_api!(router, session::ServerSession)
         lock(_api_run_lock(notebook)) do
 
         # Sync from disk BEFORE deciding what is stale and running. The documented agent workflow is
-        # "edit the .jl, then `pluto-collab run --stale`" — but the background file watcher only syncs
+        # "edit the .jl, then `station run --stale`" — but the background file watcher only syncs
         # after a ~0.4s debounce (SessionActions.jl), so an edit-then-immediately-run races it: we
         # would run the OLD in-memory cells and, because the run also saves, write them straight back
         # over the just-written file — silently losing the edit and returning success. Loading here
@@ -848,7 +848,7 @@ function register_collab_api!(router, session::ServerSession)
             "Content-Type" => fmt_text ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
             "X-SpaceStation-Cells-Ran" => string(length(cells)),
             "X-SpaceStation-Cells-Errored" => string(n_errored),
-            # Pre-release aliases for older pluto-collab clients.
+            # Pre-release aliases, for a client older than this server.
             "X-Pluto-Cells-Ran" => string(length(cells)),
             "X-Pluto-Cells-Errored" => string(n_errored),
         ]
@@ -1289,17 +1289,20 @@ function register_collab_api!(router, session::ServerSession)
 
     # The agents a terminal can be started with (`/terminal?agent=<id>`), for the page's menu.
     function serve_api_agents(request::HTTP.Request)
-        available = ensure_agent_tools() !== nothing
         HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"],
-            _json(Pair["agents" => [Pair["id" => id, "name" => name] for (id, name) in (available ? TERMINAL_AGENTS : Pair{String,String}[])]]) * "\n")
+            _json(Pair["agents" => [Pair["id" => id, "name" => name] for (id, name) in TERMINAL_AGENTS]]) * "\n")
     end
     HTTP.register!(router, "GET", "/api/v1/agents", serve_api_agents)
 
-    # `station open <file>` and `station new <notebook.jl>`, from a terminal: put that file in front
-    # of the person, as a tab in the page that terminal is in. Two steps, by the two that can do them:
-    # the workspace's own server opens the notebook (or says that it is another kind of file), and
-    # this one, which owns the terminal, tells the pages that show it. The page is told over the
-    # terminal's own connection, so the tab is there at once, in that page and no other.
+    # `station open <file>`, `station new <notebook.jl>` and `station show …`, from a terminal: put
+    # that file in front of the person, as a tab in the page that terminal is in. Two steps, by the
+    # two that can do them: the workspace's own server opens the notebook (or says that it is
+    # another kind of file), and this one, which owns the terminal, tells the pages that show it. The
+    # page is told over the terminal's own connection, so the tab is there at once, in that page and
+    # no other.
+    #   focus=0   open the tab without bringing it in front (a command that only needs the notebook
+    #             open, like `station run`, must not take the person away from what they are reading)
+    #   cell=<id> bring that cell into view
     function serve_api_agent_open(request::HTTP.Request)
         query = HTTP.queryparams(HTTP.URI(request.target))
         tid = get(query, "tid", "")
@@ -1316,22 +1319,31 @@ function register_collab_api!(router, session::ServerSession)
         end
         body = strip(String(answer.body))
         answer.status == 200 || return HTTP.Response(answer.status, ["Content-Type" => "text/plain; charset=utf-8"], body * "\n")
-        told = lock(t.lock) do
-            n = 0
-            for client in collect(t.clients)
-                try
-                    HTTP.WebSockets.send(client, """{"ui":{"open":$(body)}}""")
-                    n += 1
-                catch
-                end
-            end
-            n
-        end
+        focus = get(query, "focus", "1") != "0"
+        cell = get(query, "cell", "")
+        told = tell_terminal_pages(t, """{"ui":{"open":$(body),"focus":$(focus),"cell":$(_json_string(cell))}}""")
         kind = something(match(r"\"kind\":\"(\w+)\"", body), (; captures=["file"])).captures[1]
-        where_ = told > 0 ? "and showing in the browser" : "(no browser has this terminal open: nothing to show it in)"
-        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], "$(kind == "notebook" ? "notebook" : "file") open: $(query["path"]) $(where_)\n")
+        name = get(query, "name", "")   # the file as it was named on the command line
+        isempty(name) && (name = query["path"])
+        said = told == 0 ? "$(name) is open, and no browser has this terminal open to show it in" :
+               focus ? "$(name) is in front of the person now" :
+               "$(name) is open, as a tab in the person's browser (behind what they are looking at)"
+        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], "$(kind == "notebook" ? "notebook" : "file"): $(said)\n")
     end
     HTTP.register!(router, "POST", "/api/v1/agent/open", serve_api_agent_open)
+
+    # `station context`: what the person is looking at, as the page that shows this terminal says it
+    # (the workspace, the tab in front, the cell the cursor is in, what is selected, the open tabs).
+    function serve_api_agent_context(request::HTTP.Request)
+        query = HTTP.queryparams(HTTP.URI(request.target))
+        t = lock(() -> get(COLLAB_TERMINALS, get(query, "tid", ""), nothing), COLLAB_TERMINALS_LOCK)
+        t === nothing && return _api_error(404, "no such terminal: $(get(query, "tid", ""))", true)
+        format = get(query, "format", "text") == "json" ? "json" : "text"
+        answer = ask_terminal_pages(t, "context"; format)
+        answer === nothing && return _api_error(409, "no browser has this terminal open, or it did not answer: there is nobody to ask what they are looking at", true)
+        HTTP.Response(200, ["Content-Type" => (format == "json" ? "application/json" : "text/plain") * "; charset=utf-8"], rstrip(answer) * "\n")
+    end
+    HTTP.register!(router, "GET", "/api/v1/agent/context", serve_api_agent_context)
 
     # The workspace server's half of the above: open the notebook at `path` (made first, with
     # `new=1`), or say that the file is not a notebook. `{"kind": "notebook", "id": …, "path": …}`.
@@ -1362,4 +1374,16 @@ function register_collab_api!(router, session::ServerSession)
         HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"], _json(Pair["kind" => "notebook", "id" => string(notebook.notebook_id), "path" => path]) * "\n")
     end
     HTTP.register!(router, "POST", "/api/v1/ui/open", leaf_only(session, serve_api_ui_open))
+
+    # `station check <notebook.jl>`: the file as it is on disk, read and analysed, never run
+    # (NotebookCheck.jl). 200 with the report either way; `X-SpaceStation-Check: ok | problems`.
+    function serve_api_notebook_check(request::HTTP.Request)
+        query = HTTP.queryparams(HTTP.URI(request.target))
+        haskey(query, "path") || return _api_error(400, "pass ?path=/abs/notebook.jl", true)
+        path = tamepath(query["path"])
+        isfile(path) || return _api_error(404, "no such file: $(path)", true)
+        ok, report = check_notebook_file(path)
+        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8", "X-SpaceStation-Check" => ok ? "ok" : "problems"], report)
+    end
+    HTTP.register!(router, "GET", "/api/v1/notebook/check", leaf_only(session, serve_api_notebook_check))
 end

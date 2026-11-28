@@ -289,6 +289,7 @@ function run!(session::ServerSession)
     # inheriting SpaceStation's private app environment. (No-op for library use and SSH remotes; see
     # neutralize_app_load_path_pin!.)
     neutralize_app_load_path_pin!()
+    forget_foreign_session!()
     if is_first_run[]
         is_first_run[] = false
         @info "Loading..."
@@ -356,8 +357,8 @@ function run!(session::ServerSession)
     registry_file = helper ? "" : write_collab_registry_file(session, port; announce_legacy=!file_helpers_active())
     file_helpers_active() && announce_legacy_via_helper(registry_file)
     if !helper
-        # agent surface: put `pluto-collab` on PATH next to the app, and (opt-in) seed the workspace's AGENTS.md
-        ensure_pluto_collab_installed()
+        # agent surface: `station` on PATH next to the app, and the workspace's AGENTS.md block kept current where there is one
+        ensure_station_installed()
         maybe_write_agents_md(session)
     end
 

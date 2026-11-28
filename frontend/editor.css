@@ -1709,6 +1709,22 @@ pluto-cell.depends_on_skipped_cells pluto-input .cm-editor {
 
 /* SELECTION */
 
+/* A cell that was pointed at from the terminal (`station show … --cell`): marked for a moment, so
+   that the person sees which one was meant. The mark is not selection and goes by itself. */
+pluto-cell.pointed_at > pluto-input > div.cm-editor,
+pluto-cell.pointed_at > pluto-output {
+    animation: pointed-at 1.8s ease-out 1;
+}
+@keyframes pointed-at {
+    0%,
+    45% {
+        box-shadow: 0 0 0 3px var(--pointed-cell-color);
+    }
+    100% {
+        box-shadow: 0 0 0 3px transparent;
+    }
+}
+
 pluto-cell.selected {
     background: var(--selected-cell-bg-color);
     border-radius: 0 3px 3px 0;

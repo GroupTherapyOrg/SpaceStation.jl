@@ -19,6 +19,7 @@
         --normal-cell-color: rgba(var(--normal-cell), 0.1);
         --dark-normal-cell-color: rgba(var(--normal-cell), 0.2);
         --selected-cell-color: rgba(40, 78, 189, 0.4);
+        --pointed-cell-color: rgba(214, 137, 16, 0.75);
         --code-differs-cell-color: rgba(var(--code-differs), 0.68);
         --error-cell-color: rgba(var(--error-color), 0.7);
         --bright-error-cell-color: rgb(var(--error-color));

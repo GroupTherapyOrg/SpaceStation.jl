@@ -58,7 +58,7 @@ jobs:
                   # the hub starts the moment the script returns: it makes a directory in the depot and touches the
                   # caches it loads. The bundle is saved all the same (packed from the live runtime, tar saw the
                   # changes, reported failure, and the bundle was thrown away on every real launch).
-                  mkdir -p "$RT/depot/bin"; echo x > "$RT/depot/bin/pluto-collab"
+                  mkdir -p "$RT/depot/bin"; echo x > "$RT/depot/bin/station"
                   for i in $(seq 1 120); do ls /tmp/bundles/*.sha256 >/dev/null 2>&1 && break; find "$RT/depot/compiled" -name '*.ji' -exec touch {} +; sleep 2; done
                   ls -la /tmp/bundles /tmp/bundles/*.sha256
                   rm -rf "$RT"                                                                                        # another node, another job
