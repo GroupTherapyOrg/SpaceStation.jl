@@ -376,7 +376,11 @@ case "$cmd" in
     check)
         [ $# -eq 2 ] || { err "usage: station check <notebook.jl>"; exit 2; }
         target=$(abs_path "$2"); [ -n "$target" ] && [ -f "$target" ] || { err "no such file: $2"; exit 2; }
-        any_server || { err "no live SpaceStation server to check it with"; exit 2; }
+        any_server || {
+            err "no SpaceStation server on this machine answers, to check it with."
+            err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox."
+            exit 2
+        }
         hdr=$(mktemp)
         request "$SECRET" GET "$BASE/api/v1/notebook/check" -D "$hdr" --data-urlencode "path=$target" || { rm -f "$hdr"; exit 2; }
         verdict=$(sed -n 's/^[Xx]-[Ss]pace[Ss]tation-[Cc]heck: *\([a-z]*\).*/\1/p' "$hdr"); rm -f "$hdr"
