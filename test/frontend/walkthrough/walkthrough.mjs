@@ -427,7 +427,7 @@ await step("terminal: the command its banner names is there to run", true, async
     const r = await station("help", "done-help")
     report.seen.terminal_station = r.rows.slice(-10)
     expect(r.rc === 0, `station did not run: ${JSON.stringify(r.rows.slice(-10))}`)
-    expect(r.rows.some((t) => t.includes("station context")), "its help does not name its commands")
+    expect(r.rows.some((t) => t.includes("station servers")) && r.rows.some((t) => t.startsWith("Exit codes:")), `its help does not name its commands: ${JSON.stringify(r.rows.slice(-8))}`)
     return r.rows.slice(-3)
 })
 await step("station guide: what an agent needs to know is there to read", true, async () => {
@@ -435,7 +435,7 @@ await step("station guide: what an agent needs to know is there to read", true, 
     await page.keyboard.type(win ? "clear" : "clear")
     await page.keyboard.press("Enter")
     const r = await station("guide notebook", "done-guide")
-    expect(r.rc === 0 && r.rows.some((t) => t.includes("Cell order")), `the guide did not print: ${JSON.stringify(r.rows.slice(-8))}`)
+    expect(r.rc === 0 && r.rows.some((t) => t.includes("station check <notebook.jl>")), `the guide did not print: ${JSON.stringify(r.rows.slice(-8))}`)
     return r.rows.length
 })
 await step("station new: a notebook made from the terminal is a tab at once, in front", true, async () => {
@@ -479,7 +479,7 @@ await step("an agent's terminal: the menu names the agents, and one that is not 
     const tabs_before = await page.evaluate(() => document.querySelectorAll(".terminal-tab").length)
     await page.evaluate(() => document.querySelector("button.new-agent-tab").click())
     const items = await until(async () => { const m = await page.evaluate(() => [...document.querySelectorAll(".land-menu.context button")].map((b) => b.innerText.trim())); return m.length > 0 ? m : null }, { timeout: 10000, what: "the agent menu" })
-    expect(["Claude Code", "Codex", "Gemini", "Terminal"].every((n) => items.includes(n)), `the menu was ${JSON.stringify(items)}`)
+    expect(["Claude Code", "Codex", "Antigravity", "Terminal"].every((n) => items.includes(n)), `the menu was ${JSON.stringify(items)}`)
     await page.evaluate(() => [...document.querySelectorAll(".land-menu.context button")].find((b) => b.innerText.trim() === "Codex").click())
     await until(() => page.evaluate((n) => document.querySelectorAll(".terminal-tab").length === n + 1, tabs_before), { timeout: 20000, what: "the agent's terminal tab" })
     const label = await page.evaluate(() => document.querySelector(".terminal-tab.active .tab-name")?.textContent)

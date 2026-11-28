@@ -37,7 +37,7 @@ station — the command of a SpaceStation workspace
     station context [--json]                    what the person is looking at: the tab in front, the cell
                                                 the cursor is in, what is selected, the open tabs
     station claude | codex | agy [args…]        start that agent already knowing this workspace
-                                                (Claude Code, Codex, Antigravity; also: gemini)
+                                                (Claude Code, Codex, Antigravity)
     station agents                              the agents that can be started so, yours among them
 
   Notebooks
@@ -320,12 +320,6 @@ user_agent_ids() {
     sed -e 's/[[:space:]]*#.*$//' "$USER_AGENTS" | awk -F'|' 'NF >= 3 { a = $1; gsub(/^[ \t]+|[ \t]+$/, "", a); if (a ~ /^[a-z][a-z0-9-]*$/) print a }'
 }
 
-# Is any of these arguments a prompt, or a subcommand, of its own? (then the agent is not given a first message)
-has_positional() {
-    for a in "$@"; do case "$a" in -*) ;; *) return 0 ;; esac; done
-    return 1
-}
-
 cmd=${1:-help}
 case "$cmd" in
     guide)
@@ -378,7 +372,7 @@ case "$cmd" in
         i=0; while [ "$i" -lt "$n" ]; do fresh_id; i=$((i + 1)); done
         ;;
 
-    claude|codex|agy|gemini)
+    claude|codex|agy)
         shift
         brief="$AGENT_DIR/brief.md"
         [ -f "$brief" ] || { err "nothing to tell an agent here ($brief is missing)"; exit 2; }
@@ -411,15 +405,6 @@ case "$cmd" in
                 # added for one session: the brief is the AGENTS.md of a folder of ours, added so.
                 exec "$real" --add-dir "$AGENT_DIR/agy" "$@"
                 ;;
-            gemini)
-                real=$(command -v gemini 2>/dev/null) || { err "Gemini CLI is not installed here.  To install it:  npm install -g @google/gemini-cli"; exit 127; }
-                # Gemini has no way to be given instructions for one session (its GEMINI_SYSTEM_MD
-                # replaces all of its own). It is told as its first message, unless it was given one.
-                if has_positional "$@"; then exec "$real" "$@"; fi
-                exec "$real" -i "For this session, where you are (from SpaceStation; nothing to do yet, answer with one short line):
-
-$(cat "$brief")" "$@"
-                ;;
         esac
         ;;
 
@@ -428,7 +413,6 @@ $(cat "$brief")" "$@"
         printf '%-10s %-18s %s\n' "claude" "Claude Code" "station claude$(said claude)"
         printf '%-10s %-18s %s\n' "codex" "Codex" "station codex$(said codex)"
         printf '%-10s %-18s %s\n' "agy" "Antigravity" "station agy$(said agy)"
-        printf '%-10s %-18s %s\n' "gemini" "Gemini CLI" "station gemini$(said gemini)"
         for id in $(user_agent_ids); do
             user_agent "$id" || continue
             printf '%-10s %-18s %s\n' "$id" "$UA_NAME" "station $id$(said "${UA_COMMAND%% *}")   [yours: $UA_COMMAND]"

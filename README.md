@@ -192,8 +192,8 @@ the agent's home is the terminal, in the program you already use for it, and the
 the thing you look at. There is nothing to set up. No MCP server, no plugin, and no file written
 into your project.
 
-**Start one.** The agent button of the terminal lists Claude Code, Codex and Antigravity (and the
-Gemini CLI where it is installed). Picking one opens a terminal and types `station claude` (or
+**Start one.** The agent button of the terminal lists Claude Code, Codex and Antigravity.
+Picking one opens a terminal and types `station claude` (or
 `codex`, `agy`), which you can also type yourself in any terminal of the workspace. The agent
 starts with a dozen lines in its instructions that say where it is and name one command,
 `station`. When it ends you have your shell back.

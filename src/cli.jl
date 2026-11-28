@@ -57,7 +57,7 @@ function main(args)
         survive restarts.
 
         Agents: every terminal of a workspace has `station`, the command an agent works with the
-        live notebooks through. `station claude`, `station codex` and `station gemini` start that
+        live notebooks through. `station claude`, `station codex` and `station agy` start that
         agent already knowing where it is; any other agent only needs to be told to run
         `station guide`. Nothing has to be set up, and nothing is written into your project.
         """)

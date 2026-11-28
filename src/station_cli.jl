@@ -145,7 +145,7 @@ station — the command of a SpaceStation workspace
     station context [--json]                    what the person is looking at: the tab in front, the cell
                                                 the cursor is in, what is selected, the open tabs
     station claude | codex | agy [args…]        start that agent already knowing this workspace
-                                                (Claude Code, Codex, Antigravity; also: gemini)
+                                                (Claude Code, Codex, Antigravity)
     station agents                              the agents that can be started so, yours among them
 
   Notebooks
@@ -251,11 +251,6 @@ function station_agent_command(agent::AbstractString, rest::Vector{String}, brie
         # Antigravity reads AGENTS.md from every folder of its workspace: the brief is the AGENTS.md
         # of a folder of ours, added for the session
         `$program --add-dir $(dirname(brief)) $rest`
-    elseif agent == "gemini"
-        # Gemini has no way to be given instructions for one session: it is told as its first
-        # message, unless it was given one
-        any(a -> !startswith(a, "-"), rest) && return `$program $rest`
-        `$program -i $("For this session, where you are (from SpaceStation; nothing to do yet, answer with one short line):\n\n" * AGENT_BRIEF) $rest`
     else
         # one of the person's own: `id | name | command with {brief}` (AgentSurface.jl, bin/station)
         words = [w == "{brief}" ? String(brief) : w == "{brief_text}" ? AGENT_BRIEF : String(w) for w in split(agent)]
@@ -309,7 +304,7 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
         return 0
 
     elseif cmd == "agents"
-        for (id, name) in vcat(TERMINAL_AGENTS, LEGACY_AGENTS)
+        for (id, name) in TERMINAL_AGENTS
             println(rpad(id, 10), " ", rpad(name, 18), " station ", id, Sys.which(id) === nothing ? "  (not installed)" : "")
         end
         for (id, (name, command)) in user_agents()
@@ -317,7 +312,7 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
         end
         return 0
 
-    elseif cmd in ("claude", "codex", "agy", "gemini") || any(==(cmd) ∘ first, user_agents())
+    elseif cmd in ("claude", "codex", "agy") || any(==(cmd) ∘ first, user_agents())
         # the brief as a file, named AGENTS.md in a folder of its own (what Antigravity is given)
         folder = mktempdir()
         brief = joinpath(folder, "AGENTS.md")

@@ -411,7 +411,7 @@ const AGENT_GUIDE = Dict{String,String}(
         station context [--json]                    what the person is looking at: the tab in front, the cell the
                                                     cursor is in (id and code), what is selected, the open tabs
         station claude | codex | agy [args…]        start that agent with the brief of this guide in its instructions
-                                                    (Claude Code, Codex, Antigravity; the older Gemini CLI as `station gemini`)
+                                                    (Claude Code, Codex, Antigravity)
         station agents                              the agents that can be started so, the person's own among them
 
       Notebooks
@@ -498,9 +498,6 @@ end
 "The agents a terminal can be started with, whoever's they are: what the page shows, and what is typed for each (`station <id>`)."
 const TERMINAL_AGENTS = ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity"]
 
-# Google's terminal agent is Antigravity (`agy`). The Gemini CLI before it no longer serves personal
-# accounts; it is started as it always was (`station gemini`), and is in the menu where it is installed.
-const LEGACY_AGENTS = ["gemini" => "Gemini CLI"]
 
 "The file in which a person names agents of their own: lines of `id | name | command with {brief}` (see bin/station)."
 user_agents_file() = joinpath(get(ENV, "XDG_CONFIG_HOME", joinpath(user_home(), ".config")), "spacestation", "agents")
@@ -514,15 +511,11 @@ function user_agents(file::AbstractString=user_agents_file())::Vector{Pair{Strin
         length(parts) == 3 || continue
         id, name, command = strip.(parts)
         (occursin(r"^[a-z][a-z0-9-]*$", id) && !isempty(command)) || continue
-        any(==(id) ∘ first, vcat(TERMINAL_AGENTS, LEGACY_AGENTS)) && continue   # the ones that are written out are not replaced
+        any(==(id) ∘ first, TERMINAL_AGENTS) && continue           # the three that are written out are not replaced
         any(==(id) ∘ first, out) || push!(out, String(id) => (String(isempty(name) ? id : name), String(command)))
     end
     out
 end
 
 "Every agent a terminal can be started with: the three we know how to start, then the person's own."
-function terminal_agents()::Vector{Pair{String,String}}
-    path = get(user_env(), "PATH", get(ENV, "PATH", ""))
-    installed(program) = withenv(() -> Sys.which(program) !== nothing, "PATH" => path)
-    vcat(TERMINAL_AGENTS, filter(a -> installed(first(a)), LEGACY_AGENTS), [id => name for (id, (name, _)) in user_agents()])
-end
+terminal_agents()::Vector{Pair{String,String}} = vcat(TERMINAL_AGENTS, [id => name for (id, (name, _)) in user_agents()])

@@ -144,7 +144,6 @@ How each program is handed the brief for one session:
 | Claude Code | `--append-system-prompt-file <brief>` |
 | Codex | `-c developer_instructions=<brief>` |
 | Antigravity | `--add-dir <a folder whose AGENTS.md is the brief>` |
-| Gemini CLI | as its first message (it has no way to add instructions for a session) |
 | one of your own | a line `id \| name \| command with {brief}` in `~/.config/spacestation/agents` |
 
 ### AGENTS.md

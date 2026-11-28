@@ -6,7 +6,7 @@ import UUIDs
 # what an agent is told through it, and the check it makes of a notebook file. What it does in a
 # browser (a tab at once, what is in front, a run behind it) is the shell walkthrough.
 
-const STATION_COMMANDS = ["guide", "context", "claude", "codex", "agy", "gemini", "agents", "new", "open", "show", "check", "id",
+const STATION_COMMANDS = ["guide", "context", "claude", "codex", "agy", "agents", "new", "open", "show", "check", "id",
     "status", "run", "output", "figure", "interrupt", "restart", "notebooks", "servers"]
 
 notebook_text(cells::Vector{Pair{String,String}}; order=first.(cells), packages::Bool=false) = string(
@@ -59,7 +59,7 @@ end
 @testset "station: what an agent is started with" begin
     brief = "/somewhere/brief.md"
     fake = mktempdir()
-    for name in ("claude", "codex", "agy", "gemini", "mine")
+    for name in ("claude", "codex", "agy", "mine")
         path = joinpath(fake, Sys.iswindows() ? name * ".exe" : name)
         write(path, "")
         Sys.iswindows() || chmod(path, 0o755)
@@ -82,15 +82,12 @@ end
         agy = Pluto.station_agent_command("agy", ["--model", "m"], joinpath("/somewhere", "agy", "AGENTS.md"))
         @test agy.exec[2:end] == ["--add-dir", joinpath("/somewhere", "agy"), "--model", "m"]              # the brief, as the AGENTS.md of a folder added for the session
         @test Pluto.station_agent_command("agy", ["models"], brief).exec[2:end] == ["models"]
-        gemini = Pluto.station_agent_command("gemini", String[], brief)
-        @test gemini.exec[2] == "-i" && occursin("station guide notebook", gemini.exec[3])
-        @test Pluto.station_agent_command("gemini", ["fix the bug"], brief).exec[2:end] == ["fix the bug"]      # it was given its first message
     end
     withenv("PATH" => mktempdir()) do
         @test Pluto.station_agent_command("claude", String[], brief) === nothing                              # not installed
     end
 
-    # the menu: the three we know how to start, the older Gemini CLI where it is installed, and the person's own
+    # the menu: the three we know how to start, and the person's own
     config = mktempdir()
     mkpath(joinpath(config, "spacestation"))
     write(joinpath(config, "spacestation", "agents"), """
@@ -103,7 +100,7 @@ end
     lock(() -> (Pluto._user_env_cache[] = nothing), Pluto._user_env_lock)
     withenv("XDG_CONFIG_HOME" => config, "PATH" => fake, "SPACESTATION_USER_ENV_FILE" => nothing) do
         @test Pluto.user_agents() == ["mine" => ("My Agent", "mine --read {brief} --say {brief_text}")]
-        @test Pluto.terminal_agents() == ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity", "gemini" => "Gemini CLI", "mine" => "My Agent"]
+        @test Pluto.terminal_agents() == ["claude" => "Claude Code", "codex" => "Codex", "agy" => "Antigravity", "mine" => "My Agent"]
         own = Pluto.station_agent_command("mine --read {brief} --say {brief_text}", ["now"], brief)
         @test own.exec[2:end] == ["--read", brief, "--say", Pluto.AGENT_BRIEF, "now"]
     end
