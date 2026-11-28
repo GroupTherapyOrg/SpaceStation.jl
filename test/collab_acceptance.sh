@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end acceptance test for the collab fork:
-# a real Pluto server + the pluto-collab CLI + agent-style external file edits.
+# a real Pluto server + the station CLI + agent-style external file edits.
 #
 # Usage: bash test/collab_acceptance.sh
 # Needs: julia (with this Pluto checked out as --project), curl, sed.
@@ -8,7 +8,7 @@
 set -u
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
-CLI="$REPO/bin/pluto-collab"
+CLI="$REPO/bin/station"
 PORT=7997
 WORKDIR=$(mktemp -d)
 NB="$WORKDIR/acceptance_notebook.jl"

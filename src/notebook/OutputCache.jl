@@ -61,7 +61,7 @@ function _text_representation(cell::Cell; limit::Integer=TEXT_REPRESENTATION_LIM
             first(body, limit) * "\n…[truncated $(length(body) - limit) characters — full output in output_packed]" :
             body
     elseif body isa Vector{UInt8}
-        "[binary output: $(cell.output.mime), $(length(body)) bytes — fetch it with `pluto-collab figure`]"
+        "[binary output: $(cell.output.mime), $(length(body)) bytes — fetch it with `station figure`]"
     elseif body isa Dict
         # rich (tree/table) output: use the plain-text repr captured in the worker
         isempty(cell.output_text) ?

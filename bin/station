@@ -1,0 +1,609 @@
+#!/usr/bin/env bash
+# station — the command of a SpaceStation workspace, for the person and for any agent in its terminal.
+#
+# It talks to the LIVE server the browser is connected to: what it runs, the person sees run, and
+# what it opens, opens in their browser. A notebook's code is changed by editing its .jl file (in
+# lazy mode, SpaceStation's default, an edit marks cells stale and runs nothing); this is how the
+# rest is done. `station help` lists the commands, `station guide` is what an agent needs to know.
+#
+# Needs: bash, curl, sed, awk. In a SpaceStation terminal it is on PATH, and SPACESTATION_PORT /
+# SPACESTATION_SECRET name the workspace's server, so nothing is looked for. Anywhere else on the
+# machine the servers are found through the connection files they write
+# ($XDG_STATE_HOME/pluto/servers/<node>-<port>.json).
+#
+# Exit codes: 0 fine · 1 a cell errored, or `check` found a problem · 2 no server, not open, bad usage
+
+set -u
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+# What an agent is told, as files beside this script, put there by the server that installed it (so
+# they are the ones for its version): brief.md, and guide/<topic>.md.
+AGENT_DIR="${SPACESTATION_AGENT_DIR:-$HERE/spacestation-agent}"
+
+# SPACESTATION_STATE_HOME first: a server on a cluster keeps these files on the node's own disk, and
+# the terminals it starts inherit the variable (see collab_registry_dir in CollabAPI.jl).
+REGISTRY_DIR="${SPACESTATION_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}}/pluto/servers"
+LEGACY_REGISTRY_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pluto/servers"
+[ "$LEGACY_REGISTRY_DIR" = "$REGISTRY_DIR" ] && LEGACY_REGISTRY_DIR=/nonexistent
+
+err() { echo "station: $*" >&2; }
+
+usage() {
+    cat <<'EOF'
+station — the command of a SpaceStation workspace
+
+  For an agent
+    station guide [topic]                       what an agent needs to know here (no server needed)
+    station context [--json]                    what the person is looking at: the tab in front, the cell
+                                                the cursor is in, what is selected, the open tabs
+    station claude | codex | agy [args…]        start that agent already knowing this workspace
+                                                (Claude Code, Codex, Antigravity)
+    station agents                              the agents that can be started so, yours among them
+
+  Notebooks
+    station new <notebook.jl>                   an empty notebook, opened in the person's browser
+    station open <file>                         a notebook, or any file, as a tab in their browser
+    station show <notebook.jl> [--cell <id>]    bring it in front of them, at that cell
+    station check <notebook.jl>                 is the file a notebook that opens and can run? Runs nothing.
+    station id [n]                              n fresh cell ids (default 1)
+
+  Running
+    station status <notebook.jl> [--json]       every cell: id, state (STALE, COLD, ERRORED, …), output digest
+    station run <notebook.jl> --stale           run what changed and what depends on it
+    station run <notebook.jl> --cell <id>…      run these cells
+    station output <notebook.jl> --cell <id> [--json]     one cell's whole output
+    station figure <notebook.jl> --cell <id> [--out <f>]  one cell's image, as a file
+    station interrupt <notebook.jl>             stop what is running
+    station restart <notebook.jl> [--json]      a new process, everything run again (only for a dead one)
+
+  Servers
+    station notebooks                           the notebooks that are open, on every live server
+    station servers                             the live SpaceStation servers on this machine
+
+Exit codes: 0 fine · 1 a cell errored, or `check` found a problem · 2 no server, not open, bad usage
+EOF
+}
+
+json_field() { # json_field <key>  <file-on-stdin   — flat JSON only
+    sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p"
+}
+
+abs_path() {
+    if command -v realpath >/dev/null 2>&1; then
+        realpath "$1" 2>/dev/null
+    else
+        ( cd "$(dirname "$1")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$1")" )
+    fi
+}
+
+# curl with the access secret injected through a config file on stdin — NEVER in argv, where any
+# co-tenant on a shared machine (the HPC clusters the connection files target) could read it out of
+# `ps` for the duration of a request. With -G the config's `data` entry becomes a query parameter.
+curl_with_secret() { # curl_with_secret <secret> <curl args…>
+    _cws_secret=$1; shift
+    curl --config - "$@" <<EOF
+data = "secret=$_cws_secret"
+EOF
+}
+
+# A request whose answer is printed whatever it is, and whose status decides. (`--fail-with-body`
+# would do both, and the curl of an older cluster does not have it.)
+#   request <secret> <method> <url> <curl args…>   → body on stdout (2xx), or on stderr and exit 2
+request() {
+    _rq_secret=$1; _rq_method=$2; _rq_url=$3; shift 3
+    _rq_body=$(mktemp)
+    _rq_code=$(curl_with_secret "$_rq_secret" -s --connect-timeout 5 -X "$_rq_method" -G -o "$_rq_body" -w '%{http_code}' "$@" "$_rq_url")
+    case "$_rq_code" in
+        2*) cat "$_rq_body"; rm -f "$_rq_body" ;;
+        000) rm -f "$_rq_body"; no_answer "$_rq_url"; return 2 ;;
+        *) sed -e 's/^error: //' "$_rq_body" >&2; rm -f "$_rq_body"; return 2 ;;
+    esac
+}
+
+# The server did not answer. For an agent the usual reason is not the server: an agent's own sandbox
+# keeps the commands it runs off the network, this machine's own address included. Then the way on is
+# the agent's to ask for, from the person; a command that failed must not be taken for a server that
+# is down, and worked around.
+no_answer() {
+    _na_where=$(printf '%s' "$1" | sed -e 's|^http://||' -e 's|/.*$||')
+    if [ -n "${CODEX_SANDBOX_NETWORK_DISABLED:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${SANDBOX_RUNTIME:-}" = 1 ] || [ -n "${SANDBOX:-}" ]; then
+        err "cannot reach the SpaceStation server on this machine ($_na_where): this command is running in a sandbox that has no network."
+        err "The server is fine. Ask the person for permission to run \`station\` commands outside the sandbox (in Codex: escalated permissions), and run this again. Do not work around it."
+    else
+        err "the SpaceStation server on this machine ($_na_where) does not answer."
+        err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox. Otherwise the server has stopped: the person can see that in their browser."
+    fi
+}
+
+# The server this terminal belongs to (the one that owns the terminal and the page around it), and
+# which terminal this is: how `open`, `show` and `context` reach the browser tab the person is in.
+in_station_terminal() {
+    [ -n "${SPACESTATION_HUB_PORT:-}" ] && [ -n "${SPACESTATION_HUB_SECRET:-}" ] && [ -n "${SPACESTATION_TERMINAL:-}" ]
+}
+hub() { # hub <method> <path> <curl args…>
+    _hub_method=$1; _hub_path=$2; shift 2
+    in_station_terminal || {
+        err "this is not a terminal of a SpaceStation workspace: open one there (the terminal button of the workspace) and run it in that"
+        return 2
+    }
+    request "$SPACESTATION_HUB_SECRET" "$_hub_method" "http://127.0.0.1:$SPACESTATION_HUB_PORT$_hub_path" \
+        --data-urlencode "tid=$SPACESTATION_TERMINAL" "$@"
+}
+
+# Is there a process with this id?  0: yes · 1: no · 2: it cannot be told.
+# Not being allowed to signal a process is not the process being gone. In an agent's sandbox no
+# other process can be signalled, and often none can be listed: every server looked dead from in
+# there, and the connection files of live servers were deleted as stale (found 2026-11-28, with
+# Claude Code's sandbox). So "no" is only said when this shell can see processes at all, itself
+# among them, and does not see that one.
+process_there() {
+    kill -0 "$1" 2>/dev/null && return 0
+    ps -p $$ >/dev/null 2>&1 || return 2
+    ps -p "$1" >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# iterate live servers; prints "port<TAB>host<TAB>secret" per line.
+# On a shared $HOME (an HPC cluster) the directory also holds OTHER nodes' files, where a
+# dead-looking pid is not ours to delete: a stale file is removed only when its "node" is THIS host,
+# and only when its process is known to be gone (see process_there).
+live_servers() {
+    me=$(hostname)
+    for f in "$REGISTRY_DIR"/*.json "$LEGACY_REGISTRY_DIR"/*.json; do
+        [ -e "$f" ] || continue
+        pid=$(json_field pid <"$f")
+        port=$(json_field port <"$f")
+        host=$(json_field host <"$f")
+        secret=$(json_field secret <"$f")
+        node=$(json_field node <"$f")
+        [ -n "$pid" ] && [ -n "$port" ] || continue
+        [ -n "$node" ] && [ "$node" != "$me" ] && continue
+        process_there "$pid"
+        case $? in
+            1) [ "$node" = "$me" ] && rm -f "$f" 2>/dev/null ;;
+            *)  # there, or it cannot be told: asking the server itself will tell
+                case "$host" in ""|0.0.0.0|'*') host=127.0.0.1 ;; esac
+                printf '%s\t%s\t%s\n' "$port" "$host" "$secret" ;;
+        esac
+    done
+}
+
+# does this server have the notebook open?  (it compares real paths, so /tmp → /private/tmp is fine)
+has_open() { # has_open <base> <secret> <abs path>
+    curl_with_secret "$2" -sf --connect-timeout 3 -G -o /dev/null \
+        --data-urlencode "path=$3" -d "format=text" "$1/api/v1/notebook" 2>/dev/null
+}
+
+# find the server that has this notebook open; prints "base_url<TAB>secret".
+find_server_for() {
+    nb_path=$1
+    ss_port=${SPACESTATION_PORT:-${PLUTOSPACE_PORT:-}}
+    ss_secret=${SPACESTATION_SECRET:-${PLUTOSPACE_SECRET:-}}
+    if [ -n "$ss_port" ] && [ -n "$ss_secret" ]; then
+        if has_open "http://127.0.0.1:$ss_port" "$ss_secret" "$nb_path"; then
+            printf '%s\t%s\n' "http://127.0.0.1:$ss_port" "$ss_secret"
+            return 0
+        fi
+    fi
+    while IFS="$(printf '\t')" read -r port host secret; do
+        [ -n "$port" ] || continue
+        if has_open "http://$host:$port" "$secret" "$nb_path"; then
+            printf '%s\t%s\n' "http://$host:$port" "$secret"
+            return 0
+        fi
+    done <<EOF
+$(live_servers)
+EOF
+    return 1
+}
+
+# The server that has the notebook open → BASE, SECRET, NB_PATH. A notebook that is not open yet is
+# opened, when this is a terminal of its workspace: as a tab in the person's browser, without taking
+# them away from what they are looking at. (Running a notebook they cannot see would be the surprise.)
+require_server() {
+    NB_PATH=$(abs_path "$1")
+    [ -n "$NB_PATH" ] && [ -f "$NB_PATH" ] || { err "no such file: $1"; exit 2; }
+    found=$(find_server_for "$NB_PATH") || {
+        if in_station_terminal; then
+            hub POST /api/v1/agent/open --data-urlencode "path=$NB_PATH" -d "new=0" -d "focus=0" --data-urlencode "name=$1" >&2 || exit 2
+            found=$(find_server_for "$NB_PATH") || { err "'$1' was opened, and no server says it has it"; exit 2; }
+        else
+            err "no live SpaceStation server has '$1' open."
+            err "open its folder in SpaceStation and run this in a terminal there, or:  spacestation \"$1\""
+            exit 2
+        fi
+    }
+    BASE=${found%%	*}
+    SECRET=${found##*	}
+}
+
+# a server that can read files of this machine: the workspace's own here, else any live one
+any_server() {
+    ss_port=${SPACESTATION_PORT:-${PLUTOSPACE_PORT:-}}
+    ss_secret=${SPACESTATION_SECRET:-${PLUTOSPACE_SECRET:-}}
+    if [ -n "$ss_port" ] && [ -n "$ss_secret" ]; then
+        BASE="http://127.0.0.1:$ss_port"; SECRET=$ss_secret; return 0
+    fi
+    while IFS="$(printf '\t')" read -r port host secret; do
+        [ -n "$port" ] || continue
+        # a hub answers for its workspaces' servers but reads no notebook itself: ask one that does
+        code=$(curl_with_secret "$secret" -s --connect-timeout 3 -G -o /dev/null -w '%{http_code}' "http://$host:$port/api/v1/notebooks" 2>/dev/null)
+        [ "$code" = 200 ] && { BASE="http://$host:$port"; SECRET=$secret; return 0; }
+    done <<EOF
+$(live_servers)
+EOF
+    return 1
+}
+
+cells_errored() { # cells_errored <header file>  → the number the server put in its answer's headers
+    n=$(sed -n 's/^[Xx]-[Ss]pace[Ss]tation-[Cc]ells-[Ee]rrored: *\([0-9]*\).*/\1/p' "$1")
+    [ -n "$n" ] || n=$(sed -n 's/^[Xx]-[Pp]luto-[Cc]ells-[Ee]rrored: *\([0-9]*\).*/\1/p' "$1")
+    printf '%s' "${n:-0}"
+}
+
+fresh_id() {
+    if command -v uuidgen >/dev/null 2>&1; then
+        uuidgen | tr 'A-F' 'a-f'
+    elif [ -r /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid
+    else
+        # sixteen random bytes, marked as a version 4 UUID
+        od -An -N16 -tx1 /dev/urandom | tr -d ' \n' |
+            sed -e 's/^\(.\{12\}\).\(.\{3\}\).\(.*\)$/\14\28\3/' -e 's/^\(.\{8\}\)\(.\{4\}\)\(.\{4\}\)\(.\{4\}\)\(.\{12\}\)$/\1-\2-\3-\4-\5/'
+        echo
+    fi
+}
+
+# a TOML basic string holding the file's text, for `codex -c key=value`
+toml_string() {
+    printf '"'
+    sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$1" | awk '{ printf "%s\\n", $0 }'
+    printf '"'
+}
+
+# What an agent may run without asking, where its program lets us say so: the commands that read and show.
+STATION_OUTSIDE='{"sandbox":{"excludedCommands":["station","station *"]}}'
+AGY_READS='{"permissions":{"allow":["command(station guide)","command(station context)","command(station check)","command(station id)","command(station status)","command(station output)","command(station open)","command(station show)","command(station notebooks)","command(station servers)","command(station help)","command(station agents)"]}}'
+STATION_READS="Bash(station guide*),Bash(station context*),Bash(station check *),Bash(station id*),Bash(station status *),Bash(station output *),Bash(station open *),Bash(station show *),Bash(station notebooks*),Bash(station servers*),Bash(station help*)"
+
+# Codex runs the commands of a session in a sandbox without network, this machine's own address
+# included: `station` could not reach the workspace's server from it, and every command that needs
+# the server failed. What is added for the session is the least that mends it: the sandbox as the
+# person has it (their files stay as protected as they were), plus one address it may talk to,
+# 127.0.0.1. Not the internet. Set in CODEX_REACH, as arguments for codex; empty when there is
+# nothing to add or it is not ours to add:
+#   - the person said how this session is sandboxed (an option of theirs), or STATION_CODEX_SANDBOX=keep
+#   - their sandbox is a profile of their own making (we do not know what adding to it would undo)
+#   - there is no sandbox to reach out of (danger-full-access)
+# Then `station` says what is in its way when it is, and the agent asks the person.
+# (What a notebook RUNS is run by the notebook's own process, which is not in Codex's sandbox: a
+# sandboxed agent that may run a notebook can run code outside it. That is what working with a live
+# notebook means, and it is said where an agent is started: README, "Agents".)
+CODEX_REACH=()
+codex_reach() {
+    CODEX_REACH=()
+    [ "${STATION_CODEX_SANDBOX:-}" = keep ] && return 0
+    for a in "$@"; do
+        case "$a" in
+            -s|--sandbox|--sandbox=*|-P|--permission-profile|--permission-profile=*|--full-auto|--dangerously-bypass-approvals-and-sandbox) return 0 ;;
+            sandbox_mode=*|sandbox_workspace_write.*|default_permissions=*|permissions.*) return 0 ;;   # the value of a `-c` of theirs
+        esac
+    done
+    codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+    setting() { # setting <key>  → its string value in the person's config, or in the project's
+        sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$codex_config" ./.codex/config.toml 2>/dev/null | tail -1
+    }
+    loopback='{ "127.0.0.1" = "allow" }'
+    mode=$(setting sandbox_mode)
+    if [ -n "$mode" ]; then
+        # the older settings: a sandbox mode, and network as a switch of the writable one
+        [ "$mode" = workspace-write ] || return 0
+        CODEX_REACH=(-c sandbox_workspace_write.network_access=true -c features.network_proxy.enabled=true -c "features.network_proxy.domains=$loopback")
+        return 0
+    fi
+    base=$(setting default_permissions)
+    case "${base:-:workspace}" in
+        :workspace|:read-only)
+            CODEX_REACH=(-c 'default_permissions="spacestation"' -c "permissions.spacestation.extends=\"${base:-:workspace}\""
+                -c permissions.spacestation.network.enabled=true -c "permissions.spacestation.network.domains=$loopback" -c features.network_proxy=true) ;;
+    esac
+    return 0
+}
+
+# Agents of the person's own. What an agent has to be told is the same for every one of them (the
+# brief); only HOW a program is handed its instructions for one session differs, and for the three
+# above that is written out below. For any other it is one line in a file of theirs:
+#
+#     ~/.config/spacestation/agents          (or $XDG_CONFIG_HOME/spacestation/agents)
+#     # id | name | how it is started
+#     aider | Aider | aider --read {brief}
+#     goose | Goose | goose run --instructions {brief} --interactive
+#
+# `{brief}` is the file that holds the brief, `{brief_text}` its text. The line is split at spaces
+# into the program and its arguments; nothing in it is run by a shell. `station <id>` starts it, and
+# the terminal's agent menu lists it.
+USER_AGENTS="${XDG_CONFIG_HOME:-$HOME/.config}/spacestation/agents"
+user_agent() { # user_agent <id>  → UA_NAME and UA_COMMAND, or failure when the person has no such agent
+    [ -r "$USER_AGENTS" ] || return 1
+    case "$1" in ''|*[!a-z0-9-]*) return 1 ;; esac
+    _ua=$(sed -e 's/[[:space:]]*#.*$//' "$USER_AGENTS" | awk -F'|' -v id="$1" '{ a = $1; gsub(/^[ \t]+|[ \t]+$/, "", a); if (a == id && NF >= 3) { print; exit } }')
+    [ -n "$_ua" ] || return 1
+    UA_NAME=$(printf '%s' "$_ua" | awk -F'|' '{ n = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); print n }')
+    UA_COMMAND=$(printf '%s' "$_ua" | cut -d'|' -f3- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -n "$UA_COMMAND" ]
+}
+user_agent_ids() {
+    [ -r "$USER_AGENTS" ] || return 0
+    sed -e 's/[[:space:]]*#.*$//' "$USER_AGENTS" | awk -F'|' 'NF >= 3 { a = $1; gsub(/^[ \t]+|[ \t]+$/, "", a); if (a ~ /^[a-z][a-z0-9-]*$/) print a }'
+}
+
+cmd=${1:-help}
+case "$cmd" in
+    guide)
+        topic=${2:-index}
+        case "$topic" in *[!a-z0-9-]*) err "no such topic: $topic  (try: station guide)"; exit 2 ;; esac
+        [ -f "$AGENT_DIR/guide/$topic.md" ] || { err "no such topic: $topic  (try: station guide)"; exit 2; }
+        cat "$AGENT_DIR/guide/$topic.md"
+        ;;
+
+    context)
+        fmt=text; [ "${2:-}" = "--json" ] && fmt=json
+        hub GET /api/v1/agent/context -d "format=$fmt" || exit 2
+        ;;
+
+    new)
+        [ $# -eq 2 ] || { err "usage: station new <notebook.jl>"; exit 2; }
+        case "$2" in /*) target=$2 ;; *) target="$(pwd)/$2" ;; esac
+        hub POST /api/v1/agent/open --data-urlencode "path=$target" -d "new=1" --data-urlencode "name=$2" || exit 2
+        ;;
+
+    open|show)
+        [ $# -ge 2 ] || { err "usage: station $cmd <file> [--cell <id>]"; exit 2; }
+        target=$(abs_path "$2"); [ -n "$target" ] && [ -f "$target" ] || { err "no such file: $2"; exit 2; }
+        name=$2
+        shift 2
+        cell=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --cell) shift; [ $# -gt 0 ] || { err "--cell needs an id"; exit 2; }; cell="$1" ;;
+                *) err "unknown argument: $1"; exit 2 ;;
+            esac
+            shift
+        done
+        hub POST /api/v1/agent/open --data-urlencode "path=$target" -d "new=0" -d "focus=1" --data-urlencode "cell=$cell" --data-urlencode "name=$name" || exit 2
+        ;;
+
+    check)
+        [ $# -eq 2 ] || { err "usage: station check <notebook.jl>"; exit 2; }
+        target=$(abs_path "$2"); [ -n "$target" ] && [ -f "$target" ] || { err "no such file: $2"; exit 2; }
+        any_server || {
+            err "no SpaceStation server on this machine answers, to check it with."
+            err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox."
+            exit 2
+        }
+        hdr=$(mktemp)
+        request "$SECRET" GET "$BASE/api/v1/notebook/check" -D "$hdr" --data-urlencode "path=$target" || { rm -f "$hdr"; exit 2; }
+        verdict=$(sed -n 's/^[Xx]-[Ss]pace[Ss]tation-[Cc]heck: *\([a-z]*\).*/\1/p' "$hdr"); rm -f "$hdr"
+        [ "$verdict" = ok ] || exit 1
+        ;;
+
+    id)
+        n=${2:-1}
+        case "$n" in ''|*[!0-9]*) err "usage: station id [how many]"; exit 2 ;; esac
+        i=0; while [ "$i" -lt "$n" ]; do fresh_id; i=$((i + 1)); done
+        ;;
+
+    claude|codex|agy)
+        shift
+        brief="$AGENT_DIR/brief.md"
+        [ -f "$brief" ] || { err "nothing to tell an agent here ($brief is missing)"; exit 2; }
+        case "$cmd" in
+            claude)
+                real=$(command -v claude 2>/dev/null) || { err "Claude Code is not installed here.  To install it:  curl -fsSL https://claude.ai/install.sh | bash"; exit 127; }
+                case "${1:-}" in
+                    # its own subcommands are not sessions: nothing to tell them
+                    mcp|plugin|plugins|update|doctor|install|auth|setup-token|agents|config|migrate-installer) exec "$real" "$@" ;;
+                esac
+                # The commands of `station` that only read and show (they run no code and write none of
+                # the person's files) are allowed for this session, so that an agent that looks at a
+                # notebook is not stopped at every look. `run`, `restart`, `interrupt`, `new` and
+                # `figure` are not among them: running code and writing files stay the person's to
+                # allow, in Claude Code's own way. (The option takes a list: ours ends at the next one.)
+                #
+                # And where the person has Claude Code's own sandbox on, a command in it cannot reach a
+                # server on this machine: `station` is named as a command that runs outside it (it then
+                # goes through the ordinary asking, like any command that is not sandboxed). This
+                # turns no sandbox on or off. Left out when they pass settings of their own.
+                claude_settings=(--settings "$STATION_OUTSIDE")
+                for a in "$@"; do case "$a" in --settings|--settings=*) claude_settings=() ;; esac; done
+                exec "$real" ${claude_settings[@]+"${claude_settings[@]}"} --allowedTools "$STATION_READS" --append-system-prompt-file "$brief" "$@"
+                ;;
+            codex)
+                real=$(command -v codex 2>/dev/null) || { err "Codex is not installed here.  To install it:  npm install -g @openai/codex"; exit 127; }
+                codex_reach "$@"
+                # (written so that an empty list is nothing, in the bash of a Mac too, which takes it for unset)
+                exec "$real" ${CODEX_REACH[@]+"${CODEX_REACH[@]}"} -c "developer_instructions=$(toml_string "$brief")" "$@"
+                ;;
+            agy)
+                real=$(command -v agy 2>/dev/null) || { err "Antigravity is not installed here.  To install it:  curl -fsSL https://antigravity.google/cli/install.sh | bash"; exit 127; }
+                case "${1:-}" in
+                    acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update) exec "$real" "$@" ;;
+                esac
+                # Antigravity reads AGENTS.md from every folder of its workspace, and a folder can be
+                # added for one session: the brief is the AGENTS.md of a folder of ours, added so.
+                # Its sandbox cannot be given this machine's address (its proxy refuses it), so its
+                # brief says to run `station` outside the sandbox from the first try, and the commands
+                # that read and show are allowed for the session so that it need not ask for each.
+                # Left out when the person passes settings of their own.
+                agy_settings=(--settings "$AGY_READS")
+                for a in "$@"; do case "$a" in --settings|--settings=*) agy_settings=() ;; esac; done
+                exec "$real" ${agy_settings[@]+"${agy_settings[@]}"} --add-dir "$AGENT_DIR/agy" "$@"
+                ;;
+        esac
+        ;;
+
+    agents)
+        said() { command -v "$1" >/dev/null 2>&1 && echo "" || echo "  (not installed)"; }
+        printf '%-10s %-18s %s\n' "claude" "Claude Code" "station claude$(said claude)"
+        printf '%-10s %-18s %s\n' "codex" "Codex" "station codex$(said codex)"
+        printf '%-10s %-18s %s\n' "agy" "Antigravity" "station agy$(said agy)"
+        for id in $(user_agent_ids); do
+            user_agent "$id" || continue
+            printf '%-10s %-18s %s\n' "$id" "$UA_NAME" "station $id$(said "${UA_COMMAND%% *}")   [yours: $UA_COMMAND]"
+        done
+        [ -r "$USER_AGENTS" ] || echo "(one of your own: a line \`id | name | command with {brief}\` in $USER_AGENTS)"
+        ;;
+
+    servers)
+        live_servers | while IFS="$(printf '\t')" read -r port host secret; do
+            # /ping (unauthenticated): a pid that is alive only proves that SOME process has it
+            curl -sf --connect-timeout 2 -o /dev/null "http://$host:$port/ping" 2>/dev/null &&
+                echo "http://$host:$port"
+        done
+        ;;
+
+    notebooks)
+        live_servers | while IFS="$(printf '\t')" read -r port host secret; do
+            echo "# http://$host:$port"
+            curl_with_secret "$secret" -sf --connect-timeout 3 -G -d "format=text" \
+                "http://$host:$port/api/v1/notebooks" 2>/dev/null || true
+        done
+        ;;
+
+    status)
+        [ $# -ge 2 ] || { err "usage: station status <notebook.jl> [--json]"; exit 2; }
+        [ $# -le 3 ] && { [ $# -eq 2 ] || [ "$3" = "--json" ]; } || { err "status only accepts --json"; exit 2; }
+        require_server "$2"
+        fmt=text; [ "${3:-}" = "--json" ] && fmt=json
+        request "$SECRET" GET "$BASE/api/v1/notebook" --data-urlencode "path=$NB_PATH" -d "format=$fmt" || exit 2
+        ;;
+
+    output)
+        [ $# -ge 4 ] || { err "usage: station output <notebook.jl> --cell <id> [--json]"; exit 2; }
+        require_server "$2"
+        shift 2
+        fmt=text; cell=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --cell) shift; [ $# -gt 0 ] || { err "--cell needs an id"; exit 2; }; cell="$1" ;;
+                --json) fmt=json ;;
+                *) err "unknown argument: $1"; exit 2 ;;
+            esac
+            shift
+        done
+        [ -n "$cell" ] || { err "specify --cell <id>"; exit 2; }
+        request "$SECRET" GET "$BASE/api/v1/notebook/cell" --data-urlencode "path=$NB_PATH" -d "cell=$cell" -d "format=$fmt" || exit 2
+        ;;
+
+    figure)
+        [ $# -ge 4 ] || { err "usage: station figure <notebook.jl> --cell <id> [--out <file>]"; exit 2; }
+        require_server "$2"
+        shift 2
+        cell=""; out=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --cell) shift; [ $# -gt 0 ] || { err "--cell needs an id"; exit 2; }; cell="$1" ;;
+                --out) shift; [ $# -gt 0 ] || { err "--out needs a file"; exit 2; }; out="$1" ;;
+                *) err "unknown argument: $1"; exit 2 ;;
+            esac
+            shift
+        done
+        [ -n "$cell" ] || { err "specify --cell <id>"; exit 2; }
+        hdr=$(mktemp); tmp=$(mktemp)
+        code=$(curl_with_secret "$SECRET" -s -G -D "$hdr" -o "$tmp" -w '%{http_code}' \
+            --data-urlencode "path=$NB_PATH" -d "cell=$cell" "$BASE/api/v1/notebook/figure")
+        if [ "$code" != "200" ]; then
+            cat "$tmp" >&2          # the server's words for it (not an image, no such cell)
+            rm -f "$hdr" "$tmp"; exit 2
+        fi
+        if [ -z "$out" ]; then
+            # Not into the person's folder: a figure that an agent fetched to look at is not a file of
+            # the project. The extension is from the image's Content-Type.
+            ct=$(sed -n 's/^[Cc]ontent-[Tt]ype: *\([^; ]*\).*/\1/p' "$hdr" | tr -d '\r')
+            case "$ct" in
+                image/png) ext=png ;; image/jpeg) ext=jpg ;; image/svg+xml) ext=svg ;; image/gif) ext=gif ;; *) ext=img ;;
+            esac
+            figures="${TMPDIR:-/tmp}/station-figures"
+            mkdir -p "$figures"
+            out="${figures%/}/$(basename "$NB_PATH" .jl)-$(printf '%s' "$cell" | cut -c1-8).$ext"
+        fi
+        mv "$tmp" "$out"; rm -f "$hdr"
+        echo "wrote $out"
+        ;;
+
+    run)
+        [ $# -ge 3 ] || { err "usage: station run <notebook.jl> --stale | --cell <id>… [--json]"; exit 2; }
+        require_server "$2"
+        shift 2
+        fmt=text; mode=""; cells=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --stale) mode=stale ;;
+                --cell) shift; [ $# -gt 0 ] || { err "--cell needs an id"; exit 2; }; cells="${cells:+$cells,}$1" ;;
+                --json) fmt=json ;;
+                *) err "unknown argument: $1"; exit 2 ;;
+            esac
+            shift
+        done
+        if [ "$mode" = "stale" ] && [ -n "$cells" ]; then
+            err "choose exactly one of --stale or --cell <id>"; exit 2
+        elif [ "$mode" = "stale" ]; then
+            query="stale=true"
+        elif [ -n "$cells" ]; then
+            query="cells=$cells"
+        else
+            err "specify --stale or --cell <id>"; exit 2
+        fi
+        hdr=$(mktemp)
+        # no time limit: a run waits until it is finished
+        request "$SECRET" POST "$BASE/api/v1/notebook/run" -D "$hdr" --data-urlencode "path=$NB_PATH" -d "$query" -d "format=$fmt" ||
+            { rm -f "$hdr"; exit 2; }
+        errored=$(cells_errored "$hdr"); rm -f "$hdr"
+        [ "$errored" -gt 0 ] && exit 1
+        exit 0
+        ;;
+
+    interrupt)
+        [ $# -eq 2 ] || { err "usage: station interrupt <notebook.jl>"; exit 2; }
+        require_server "$2"
+        request "$SECRET" POST "$BASE/api/v1/notebook/interrupt" --data-urlencode "path=$NB_PATH" -d "format=text" || exit 2
+        ;;
+
+    restart)
+        [ $# -ge 2 ] || { err "usage: station restart <notebook.jl> [--json]"; exit 2; }
+        [ $# -le 3 ] && { [ $# -eq 2 ] || [ "$3" = "--json" ]; } || { err "restart only accepts --json"; exit 2; }
+        require_server "$2"
+        fmt=text; [ "${3:-}" = "--json" ] && fmt=json
+        hdr=$(mktemp)
+        request "$SECRET" POST "$BASE/api/v1/notebook/restart" -D "$hdr" --data-urlencode "path=$NB_PATH" -d "format=$fmt" ||
+            { rm -f "$hdr"; exit 2; }
+        errored=$(cells_errored "$hdr"); rm -f "$hdr"
+        [ "$errored" -gt 0 ] && exit 1
+        exit 0
+        ;;
+
+    help|--help|-h)
+        usage
+        ;;
+
+    *)
+        if user_agent "$cmd"; then
+            shift
+            brief="$AGENT_DIR/brief.md"
+            [ -f "$brief" ] || { err "nothing to tell an agent here ($brief is missing)"; exit 2; }
+            started=()
+            for word in $UA_COMMAND; do
+                case "$word" in
+                    "{brief}") started+=("$brief") ;;
+                    "{brief_text}") started+=("$(cat "$brief")") ;;
+                    *) started+=("$word") ;;
+                esac
+            done
+            command -v "${started[0]}" >/dev/null 2>&1 || { err "$UA_NAME is not installed here (\`${started[0]}\` is not on PATH)"; exit 127; }
+            exec "${started[@]}" "$@"
+        fi
+        err "no such command: $cmd"
+        usage >&2
+        exit 2
+        ;;
+esac

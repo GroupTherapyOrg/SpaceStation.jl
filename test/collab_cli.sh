@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test for the collab agent surface:
-#   1. the cross-platform `spacestation collab …` CLI (Julia, no bash/curl needed on the client),
+#   1. the form of `station` that needs no bash (station_cli.jl) (Julia, no bash/curl needed on the client),
 #   2. the status-sync fix — `status` reflects a disk edit IMMEDIATELY, not after the watcher debounce,
 #      which is what makes the two-tier "edit stages → review → run applies" flow deterministic.
 #
@@ -28,7 +28,7 @@ cleanup() { [ -n "${SPID:-}" ] && kill "$SPID" 2>/dev/null; sleep 1; rm -rf "$WO
 trap cleanup EXIT
 
 # the CLI under test — the built-in cross-platform form, run from source
-collab() { julia --project="$REPO" -m SpaceStation collab "$@"; }
+collab() { julia --project="$REPO" -e 'import SpaceStation; exit(SpaceStation.station_cli_main(String.(ARGS), pwd()))' -- "$@"; }
 secret_for_port() { sed -n 's/.*"secret": "\([^"]*\)".*/\1/p' "$REGISTRY_DIR"/*-"$PORT".json 2>/dev/null | head -1; }
 # a FAST status read (curl, not the slow CLI boot) so we can probe within ms of an edit
 fast_status() { curl -sf -G --data-urlencode "path=$NB" -d "format=text" -d "secret=$(secret_for_port)" "http://127.0.0.1:$PORT/api/v1/notebook"; }

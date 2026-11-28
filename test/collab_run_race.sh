@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regression test for the edit-then-run clobber race (collab audit HIGH-1).
 #
-# The documented agent workflow is "edit the .jl, then `pluto-collab run --stale`". The background
+# The documented agent workflow is "edit the .jl, then `station run --stale`". The background
 # file watcher only syncs the in-memory notebook after a ~0.4s debounce, so an edit-then-IMMEDIATELY
 # -run used to race it: the server ran the OLD in-memory cells and (because the run also saves) wrote
 # them straight back over the just-written file — silently losing the edit. serve_api_run now syncs
@@ -15,7 +15,7 @@
 set -u
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
-CLI="$REPO/bin/pluto-collab"
+CLI="$REPO/bin/station"
 PORT=7998
 WORKDIR=$(mktemp -d)
 NB="$WORKDIR/race_notebook.jl"

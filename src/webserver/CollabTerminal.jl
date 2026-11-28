@@ -44,6 +44,43 @@ end
 const COLLAB_TERMINALS = Dict{String,CollabTerminal}()
 const COLLAB_TERMINALS_LOCK = ReentrantLock()
 
+# A question to the page a terminal is shown in (`station context`: what is the person looking at?),
+# asked and answered over the terminal's own connection. The page is the only one that knows; the
+# first page to answer is the answer. id of the question => where its answer is put.
+const TERMINAL_QUESTIONS = Dict{String,Channel{String}}()
+const TERMINAL_QUESTIONS_LOCK = ReentrantLock()
+
+"Send a text frame (the attach protocol's kind: never shell output) to every page that shows this terminal. How many got it."
+function tell_terminal_pages(t::CollabTerminal, frame::String)::Int
+    lock(t.lock) do
+        n = 0
+        for client in collect(t.clients)
+            try
+                HTTP.WebSockets.send(client, frame)
+                n += 1
+            catch
+            end
+        end
+        n
+    end
+end
+
+"""
+Ask the pages that show this terminal something, and wait a moment for the first answer: the text a
+page gave, or `nothing` when no page has it open or none answered in time.
+"""
+function ask_terminal_pages(t::CollabTerminal, what::String; format::String="text", timeout::Real=3.0)::Union{Nothing,String}
+    rid = bytes2hex(rand(UInt8, 8))
+    answer = Channel{String}(1)
+    lock(() -> (TERMINAL_QUESTIONS[rid] = answer), TERMINAL_QUESTIONS_LOCK)
+    try
+        tell_terminal_pages(t, """{"ui":{"ask":$(_json_string(what)),"rid":"$(rid)","format":$(_json_string(format))}}""") == 0 && return nothing
+        timedwait(() -> isready(answer), Float64(timeout); pollint=0.02) === :ok ? take!(answer) : nothing
+    finally
+        lock(() -> delete!(TERMINAL_QUESTIONS, rid), TERMINAL_QUESTIONS_LOCK)
+    end
+end
+
 "Shell-quote a path for `sh -c`."
 _shquote(s::String) = "'" * replace(s, "'" => "'\\''") * "'"
 
@@ -138,7 +175,7 @@ end
 """
 The server a terminal's agent surface should point at: the workspace's own child server when this
 process is a hub relaying that folder (Proxy.jl) — that is where its notebooks are — else this
-server. `pluto-collab` in that terminal then targets the right process without discovery.
+server. `station` in that terminal then targets the right process without discovery.
 """
 function _terminal_target(session::ServerSession, dir::String)
     s = lock(() -> get(LOCAL_SESSIONS, tamepath(dir), nothing), LOCAL_SESSIONS_LOCK)
@@ -167,15 +204,26 @@ function _child_notebook_env_command(session::ServerSession, cwd::AbstractString
     end
 end
 
-function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=24, cols::Int=80)
+function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=24, cols::Int=80, tid::String="")
     # Make this terminal "just work" for any CLI coding agent: the live server's port + secret
-    # so tools target the right session without discovery, and the apps bin (where `pluto-collab`
+    # so tools target the right session without discovery, and the apps bin (where `station`
     # was installed) prepended to PATH defensively.
     port, secret = _terminal_target(session, dir)
+    # `station` and what it tells an agent (AgentSurface.jl). Its directory goes on PATH; the name is
+    # not one anything else has, so it is found wherever a login shell's profile leaves the directory.
+    tools = ensure_agent_tools()
+    # (on Windows it is `station.cmd`, beside `spacestation`: AgentSurface.jl)
     banner = string(
-        "\e[1m🟢🟣🔴 SpaceStation live session\e[0m — notebooks in this folder are collaborative.\r\n",
-        "Edit a notebook .jl and its cells go stale in the browser; run exactly what changed:\r\n",
-        "  \e[36mpluto-collab status <nb.jl>\e[0m   ·   \e[36mpluto-collab run <nb.jl> --stale\e[0m\r\n\r\n",
+        "\e[1m🟢🟣🔴 SpaceStation\e[0m — the notebooks of this folder are live in your browser.\r\n",
+        "An agent that knows its way here:  \e[36mstation claude\e[0m  ·  \e[36mstation codex\e[0m  ·  \e[36mstation agy\e[0m\r\n",
+        "Any other agent: tell it to run  \e[36mstation guide\e[0m\r\n\r\n",
+    )
+    # The process that owns this terminal and the page around it (a hub, or this server itself), and
+    # which terminal this is: how `station open` reaches the browser tab the person is looking at.
+    surface = Dict{String,String}(
+        "SPACESTATION_HUB_PORT" => string(something(session.options.server.port, "")),
+        "SPACESTATION_HUB_SECRET" => session.secret,
+        "SPACESTATION_TERMINAL" => tid,
     )
 
     @static if Sys.iswindows()
@@ -194,6 +242,7 @@ function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=2
             "PLUTOSPACE_WORKSPACE" => dir,
             "PATH" => string(apps_bin_dir(), ";", get(ENV, "PATH", "")),
         )
+        merge!(env, surface)
         shell = _windows_shell_exe()
         if endswith(lowercase(shell), "cmd.exe")
             # cmd: no ANSI banner, just open in the workspace — in UTF-8 (chcp 65001) so tools
@@ -231,8 +280,9 @@ function _spawn_workspace_shell(session::ServerSession, dir::String; rows::Int=2
             "PLUTOSPACE_PORT" => (port === nothing ? "" : string(port)),
             "PLUTOSPACE_SECRET" => secret,
             "PLUTOSPACE_WORKSPACE" => dir,
-            "PATH" => string(apps_bin_dir(), ":", get(user_env(), "PATH", get(ENV, "PATH", ""))),
+            "PATH" => string((tools === nothing ? "" : tools * ":"), apps_bin_dir(), ":", get(user_env(), "PATH", get(ENV, "PATH", ""))),
         )
+        merge!(env, surface)
         # a login shell, already cd'ed into the workspace, with a banner
         cmd = "cd $(_shquote(dir)) && printf %s $(_shquote(banner)); exec $(_shquote(shell)) -l"
         pty_spawn(["/bin/sh", "-c", cmd]; rows=rows, cols=cols, env=env)
@@ -329,7 +379,7 @@ function _get_or_create_terminal(session::ServerSession, tid::String; requested_
         # shell and starts a new one with the same tid, and we must not let the retired shell's teardown
         # delete the new shell's pasted files.
         paste_dir = joinpath(tempdir(), "spacestation-paste-$(_safe_tid(tid))-$(time_ns())")
-        t = CollabTerminal(_spawn_workspace_shell(session, target; rows=rows, cols=cols), UInt8[], false, Set{Any}(), ReentrantLock(), @async(nothing), target, paste_dir, _terminal_root(root), time())
+        t = CollabTerminal(_spawn_workspace_shell(session, target; rows=rows, cols=cols, tid=tid), UInt8[], false, Set{Any}(), ReentrantLock(), @async(nothing), target, paste_dir, _terminal_root(root), time())
         # A command to run in the NEW shell, typed ahead as keystrokes: the tty queues it until the
         # shell reads, so it lands as if the user had typed it — visible in the scrollback, editable
         # in history, and gone when they exit it — and reattaching (reload, another view) never
@@ -542,6 +592,16 @@ function handle_terminal_websocket(ws, session::ServerSession, query::Dict{Strin
             run = _child_notebook_env_command(session, cwd, string(uuid))
         end
     end
+    # `agent=<name>`: a terminal that starts with that agent (`station claude`), which starts it with
+    # what it needs to know about this place in its instructions. As above, the page names one of a
+    # fixed set and never sends shell text; and it is typed, so the person sees how it was started,
+    # can start it the same way by hand, and has their shell back when the agent ends.
+    agent = get(query, "agent", "")
+    # (an id is letters, digits and dashes: one of ours, or one from the person's own list, which
+    # `station` reads; a name it does not know it says so, in the terminal)
+    if run === nothing && occursin(r"^[a-z][a-z0-9-]{0,40}$", agent)
+        run = "station " * agent
+    end
     # `attach=1`: the page is coming back to a terminal it takes to exist (after a reload, a dropped
     # connection, or because the list above named it). When it does not, say that it ended. Starting
     # a shell under its name would bring back, in every page that still showed its tab, a terminal
@@ -640,6 +700,14 @@ function handle_terminal_websocket(ws, session::ServerSession, query::Dict{Strin
                     end
                 elseif startswith(message, "2:")
                     _handle_paste(t, SubString(message, 3))
+                elseif startswith(message, "3:")
+                    # the page's answer to a question it was asked: "3:<question id>:<answer>"
+                    rest = SubString(message, 3)
+                    cut = findfirst(':', rest)
+                    if cut !== nothing
+                        waiting = lock(() -> get(TERMINAL_QUESTIONS, String(rest[1:prevind(rest, cut)]), nothing), TERMINAL_QUESTIONS_LOCK)
+                        waiting === nothing || isready(waiting) || put!(waiting, String(rest[nextind(rest, cut):end]))
+                    end
                 end
             elseif message isa Vector{UInt8}
                 pty_write(t.pty, message)

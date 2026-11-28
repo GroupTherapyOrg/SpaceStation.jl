@@ -279,21 +279,40 @@ function pty_close!(pty::PTY)
     pid = pty.child_pid
     pty.child_pid = Cint(0)
     pty.alive = false
+    # what the terminal is running in front (an agent, an editor): asked while the terminal is still there
+    foreground = pid > 0 ? ccall(:tcgetpgrp, Cint, (Cint,), fd) : Cint(-1)
     ccall(:close, Cint, (Cint,), fd)
     try close(pty.output) catch end
     if !istaskdone(pty.reader_task)
         try wait(pty.reader_task) catch end
     end
-    if pid > 0
-        # Reap first with WNOHANG: if the child already exited (the reader saw EOF) it is a
-        # zombie — collect it WITHOUT signaling, because its pid may otherwise be reused and a
-        # blind kill() would hit an innocent process. Only a still-running child gets HUP'd.
-        status = Ref{Cint}(0)
-        r = ccall(:waitpid, Cint, (Cint, Ptr{Cint}, Cint), pid, status, Cint(1))
-        if r == 0   # still running
-            ccall(:kill, Cint, (Cint, Cint), pid, Cint(1))
-            ccall(:waitpid, Cint, (Cint, Ptr{Cint}, Cint), pid, status, Cint(0))
-        end
-    end
+    pid > 0 && _end_shell(pid, foreground)
+    nothing
+end
+
+"Has the child been collected? `waitpid` that never waits: true when it is gone (or was never ours to collect)."
+_reaped(pid::Cint) = ccall(:waitpid, Cint, (Cint, Ptr{Cint}, Cint), pid, Ref{Cint}(0), Cint(1)) != 0
+
+"""
+End a terminal's shell and collect it, and never wait for it without a limit.
+
+A shell is asked to go (SIGHUP, what a closed terminal means), and given a moment. It used to be
+waited for after that for as long as it took, in a call that does not return to the scheduler: a
+shell that did not go (one with a program in front that ignores the hangup; an agent did) held the
+thread that serves every request, and with it the whole server, from closing one terminal tab. A
+shell that is still there after the moment is killed, with what it runs in front; and if even that
+is not collected at once, a task of its own goes on collecting it. Nothing here blocks.
+"""
+function _end_shell(pid::Cint, foreground::Cint)
+    # Collected already (the reader saw EOF: it exited by itself)? Then nothing is signalled: its
+    # pid may be another process's by now.
+    _reaped(pid) && return
+    ccall(:kill, Cint, (Cint, Cint), pid, Cint(1))                      # SIGHUP
+    timedwait(() -> _reaped(pid), 1.5; pollint=0.02) === :ok && return
+    # the program in front first (it is in a process group of its own), then the shell's group
+    foreground > 1 && foreground != pid && ccall(:kill, Cint, (Cint, Cint), -foreground, Cint(9))
+    ccall(:kill, Cint, (Cint, Cint), -pid, Cint(9))                     # SIGKILL, the shell and its group
+    timedwait(() -> _reaped(pid), 1.0; pollint=0.02) === :ok && return
+    @async timedwait(() -> _reaped(pid), 60.0; pollint=0.5)             # no zombie is left, and nobody waits for it
     nothing
 end
