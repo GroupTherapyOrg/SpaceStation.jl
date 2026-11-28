@@ -37,7 +37,7 @@ cleanup() {
 trap cleanup EXIT
 
 # The API always wants the secret, so pick it up the documented way: the connection file the
-# server writes on startup, which is how pluto-collab finds a server too. The name is
+# server writes on startup, which is how station finds a server too. The name is
 # <node>-<port>.json and the node prefix comes from gethostname(), so match it by port.
 CONNDIR="${XDG_STATE_HOME:-$HOME/.local/state}/pluto/servers"
 conn_file() { ls "$CONNDIR"/*-"$PORT".json 2>/dev/null | head -1; }

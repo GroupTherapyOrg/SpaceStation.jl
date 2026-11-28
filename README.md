@@ -28,7 +28,7 @@ You need [Julia](https://julialang.org/install/) 1.12 or newer.
 julia -e 'import Pkg; Pkg.Apps.add("SpaceStation")'
 ```
 
-This puts two commands in `~/.julia/bin`: `spacestation` and `pluto-collab`. If that folder is not
+This puts two commands in `~/.julia/bin`: `spacestation` and `station`. If that folder is not
 on your `PATH`, Julia says so and names the folder to add.
 
 **2. Run it:**
@@ -123,9 +123,10 @@ terminal has its own light or dark setting, so a light page can keep a dark term
 Terminals belong to the server, not to the page. Reload the page or close the browser and they
 keep running, with their scrollback, until you close them or stop SpaceStation.
 
-Every terminal has `pluto-collab` on its `PATH` and knows which session it is in, so a coding
-agent started there works on your live notebooks with no setup. A notebook's menu can also open a
-terminal in that notebook's own package environment.
+The button beside the terminal's `+` starts a terminal with a coding agent in it (Claude Code,
+Codex, Antigravity, or one of your own) that already knows where it is: see
+[Agents](#agents-in-the-terminal). A notebook's menu can also open a terminal in that notebook's
+own package environment.
 
 <div align="center">
 <img src="assets/screenshots/terminal.webp" width="900" alt="A notebook in light mode with a dark terminal docked at its right, where a Julia script from the workspace has just been run">
@@ -181,23 +182,69 @@ second the cell turns amber in your browser, still showing its old output. Nothi
 through Pluto's reactivity. You watch it happen in the browser.
 
 <div align="center">
-<img src="assets/screenshots/lazy-ran.webp" width="900" alt="The same view after pluto-collab run --stale: the cell and the cells that depend on it show their new values, and the terminal reports that it ran">
+<img src="assets/screenshots/lazy-ran.webp" width="900" alt="The same view after station run --stale: the cell and the cells that depend on it show their new values, and the terminal reports that it ran">
 </div>
 
-The whole agent side is one small command, with no MCP server and no plugin:
+### Agents in the terminal
+
+SpaceStation is a notebook environment that agents work in, not an agent with notebooks attached:
+the agent's home is the terminal, in the program you already use for it, and the notebook stays
+the thing you look at. There is nothing to set up. No MCP server, no plugin, and no file written
+into your project.
+
+**Start one.** The agent button of the terminal lists Claude Code, Codex and Antigravity (and the
+Gemini CLI where it is installed). Picking one opens a terminal and types `station claude` (or
+`codex`, `agy`), which you can also type yourself in any terminal of the workspace. The agent
+starts with a dozen lines in its instructions that say where it is and name one command,
+`station`. When it ends you have your shell back.
+
+**What it can do,** all through `station`, which is on the `PATH` of every terminal of a workspace:
 
 ```sh
-pluto-collab status nb.jl               # each cell: stale, cold, errored, or its output
-pluto-collab run    nb.jl --stale       # run what is out of date; exit code 1 if a cell errors
-pluto-collab output nb.jl --cell <id>   # one cell's full output
-pluto-collab figure nb.jl --cell <id>   # save one cell's plot as an image
+station context                     # what you are looking at: the notebook in front, the cell your cursor is in
+station new analysis.jl             # a new notebook, opened in your browser
+station open notes.md               # any file, as a tab in your browser
+station show nb.jl --cell <id>      # bring a cell in front of you
+station check nb.jl                 # is the file still a notebook that opens and can run? runs nothing
+station status nb.jl                # each cell: stale, cold, errored, or its output
+station run    nb.jl --stale        # run what is out of date; exit code 1 if a cell errors
+station output nb.jl --cell <id>    # one cell's full output (figure: its image, as a file)
+station guide                       # what an agent reads when it needs to know more
 ```
 
-`pluto-collab` is a shell script (bash and curl). On Windows, or anywhere those are missing,
-`spacestation collab …` is the same set of commands built into the app.
+So "make me a notebook that…" ends with the notebook open and run in front of you, and "fix this
+cell" means the cell your cursor is in. What an agent needs to know about notebooks (how the file
+is laid out, how Pluto differs from a script) is in `station guide`, which it reads when it needs
+it. It says how things work here and nothing about how you want your notebooks written: your own
+instructions decide that.
 
-**[COLLAB.md](COLLAB.md)** has the details, the HTTP API underneath, and a block to paste into a
-repository's `AGENTS.md`.
+**Any other agent** only has to be told to run `station guide`. To put one of your own in the
+menu, give it a line in `~/.config/spacestation/agents`:
+
+```
+# id | name | how it is started   ({brief} is the file that holds the instructions)
+aider | Aider | aider --read {brief}
+```
+
+**Permissions.** An agent asks you before it runs things, in its own way, and SpaceStation leaves
+that alone with two exceptions, both so that an agent that only looks is not stopped at every look:
+
+- Claude Code may run the `station` commands that read and show (`context`, `status`, `check`,
+  `open`, …) without asking. `station run`, and everything that is not `station`, it asks for as
+  it always does.
+- Codex runs commands in a sandbox without network, which keeps `station` from reaching the
+  workspace's server on your own machine. A Codex started through `station` has that one address
+  (127.0.0.1) added to its sandbox, for that session. Not the internet, and your files are as
+  protected as they were. `STATION_CODEX_SANDBOX=keep` leaves its sandbox as it is.
+
+One thing to know: what a notebook runs, runs in the notebook's own process, which is not inside
+any agent's sandbox. An agent that may run `station run` can run code on your machine through a
+notebook. That is what working on a live notebook means; if you do not want it, do not allow
+`station run`.
+
+On Windows `station` is the same command without bash (it starts Julia each time, so it is slower).
+
+**[COLLAB.md](COLLAB.md)** has the details and the HTTP API underneath.
 
 ### Outputs that survive restarts
 
