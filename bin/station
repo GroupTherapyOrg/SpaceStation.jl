@@ -244,6 +244,53 @@ toml_string() {
     printf '"'
 }
 
+# What an agent may run without asking, where its program lets us say so: the commands that read and show.
+STATION_READS="Bash(station guide*),Bash(station context*),Bash(station check *),Bash(station id*),Bash(station status *),Bash(station output *),Bash(station open *),Bash(station show *),Bash(station notebooks*),Bash(station servers*),Bash(station help*)"
+
+# Codex runs the commands of a session in a sandbox without network, this machine's own address
+# included: `station` could not reach the workspace's server from it, and every command that needs
+# the server failed. What is added for the session is the least that mends it: the sandbox as the
+# person has it (their files stay as protected as they were), plus one address it may talk to,
+# 127.0.0.1. Not the internet. Set in CODEX_REACH, as arguments for codex; empty when there is
+# nothing to add or it is not ours to add:
+#   - the person said how this session is sandboxed (an option of theirs), or STATION_CODEX_SANDBOX=keep
+#   - their sandbox is a profile of their own making (we do not know what adding to it would undo)
+#   - there is no sandbox to reach out of (danger-full-access)
+# Then `station` says what is in its way when it is, and the agent asks the person.
+# (What a notebook RUNS is run by the notebook's own process, which is not in Codex's sandbox: a
+# sandboxed agent that may run a notebook can run code outside it. That is what working with a live
+# notebook means, and it is said where an agent is started: README, "Agents".)
+CODEX_REACH=()
+codex_reach() {
+    CODEX_REACH=()
+    [ "${STATION_CODEX_SANDBOX:-}" = keep ] && return 0
+    for a in "$@"; do
+        case "$a" in
+            -s|--sandbox|--sandbox=*|-P|--permission-profile|--permission-profile=*|--full-auto|--dangerously-bypass-approvals-and-sandbox) return 0 ;;
+            sandbox_mode=*|sandbox_workspace_write.*|default_permissions=*|permissions.*) return 0 ;;   # the value of a `-c` of theirs
+        esac
+    done
+    codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+    setting() { # setting <key>  → its string value in the person's config, or in the project's
+        sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$codex_config" ./.codex/config.toml 2>/dev/null | tail -1
+    }
+    loopback='{ "127.0.0.1" = "allow" }'
+    mode=$(setting sandbox_mode)
+    if [ -n "$mode" ]; then
+        # the older settings: a sandbox mode, and network as a switch of the writable one
+        [ "$mode" = workspace-write ] || return 0
+        CODEX_REACH=(-c sandbox_workspace_write.network_access=true -c features.network_proxy.enabled=true -c "features.network_proxy.domains=$loopback")
+        return 0
+    fi
+    base=$(setting default_permissions)
+    case "${base:-:workspace}" in
+        :workspace|:read-only)
+            CODEX_REACH=(-c 'default_permissions="spacestation"' -c "permissions.spacestation.extends=\"${base:-:workspace}\""
+                -c permissions.spacestation.network.enabled=true -c "permissions.spacestation.network.domains=$loopback" -c features.network_proxy=true) ;;
+    esac
+    return 0
+}
+
 # Is any of these arguments a prompt, or a subcommand, of its own? (then the agent is not given a first message)
 has_positional() {
     for a in "$@"; do case "$a" in -*) ;; *) return 0 ;; esac; done
@@ -313,11 +360,18 @@ case "$cmd" in
                     # its own subcommands are not sessions: nothing to tell them
                     mcp|plugin|plugins|update|doctor|install|auth|setup-token|agents|config|migrate-installer) exec "$real" "$@" ;;
                 esac
-                exec "$real" --append-system-prompt-file "$brief" "$@"
+                # The commands of `station` that only read and show (they run no code and write none of
+                # the person's files) are allowed for this session, so that an agent that looks at a
+                # notebook is not stopped at every look. `run`, `restart`, `interrupt`, `new` and
+                # `figure` are not among them: running code and writing files stay the person's to
+                # allow, in Claude Code's own way. (The option takes a list: ours ends at the next one.)
+                exec "$real" --allowedTools "$STATION_READS" --append-system-prompt-file "$brief" "$@"
                 ;;
             codex)
                 real=$(command -v codex 2>/dev/null) || { err "Codex is not installed here.  To install it:  npm install -g @openai/codex"; exit 127; }
-                exec "$real" -c "developer_instructions=$(toml_string "$brief")" "$@"
+                codex_reach "$@"
+                # (written so that an empty list is nothing, in the bash of a Mac too, which takes it for unset)
+                exec "$real" ${CODEX_REACH[@]+"${CODEX_REACH[@]}"} -c "developer_instructions=$(toml_string "$brief")" "$@"
                 ;;
             gemini)
                 real=$(command -v gemini 2>/dev/null) || { err "Gemini CLI is not installed here.  To install it:  npm install -g @google/gemini-cli"; exit 127; }
@@ -393,12 +447,16 @@ $(cat "$brief")" "$@"
             cat "$tmp" >&2          # the server's words for it (not an image, no such cell)
             rm -f "$hdr" "$tmp"; exit 2
         fi
-        if [ -z "$out" ]; then     # the extension from the image's Content-Type
+        if [ -z "$out" ]; then
+            # Not into the person's folder: a figure that an agent fetched to look at is not a file of
+            # the project. The extension is from the image's Content-Type.
             ct=$(sed -n 's/^[Cc]ontent-[Tt]ype: *\([^; ]*\).*/\1/p' "$hdr" | tr -d '\r')
             case "$ct" in
                 image/png) ext=png ;; image/jpeg) ext=jpg ;; image/svg+xml) ext=svg ;; image/gif) ext=gif ;; *) ext=img ;;
             esac
-            out="cell-$(printf '%s' "$cell" | cut -c1-8).$ext"
+            figures="${TMPDIR:-/tmp}/station-figures"
+            mkdir -p "$figures"
+            out="${figures%/}/$(basename "$NB_PATH" .jl)-$(printf '%s' "$cell" | cut -c1-8).$ext"
         fi
         mv "$tmp" "$out"; rm -f "$hdr"
         echo "wrote $out"

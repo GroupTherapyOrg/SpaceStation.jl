@@ -189,6 +189,45 @@ end
 _station_errored(r) = something(tryparse(Int,
     HTTP.header(r, "X-SpaceStation-Cells-Errored", HTTP.header(r, "X-Pluto-Cells-Errored", "0"))), 0)
 
+# What an agent may run without asking, where its program lets us say so: the commands of `station`
+# that only read and show. Running code (`run`, `restart`, `interrupt`) and writing files (`new`,
+# `figure`) stay the person's to allow.
+const STATION_READS = "Bash(station guide*),Bash(station context*),Bash(station check *),Bash(station id*),Bash(station status *),Bash(station output *),Bash(station open *),Bash(station show *),Bash(station notebooks*),Bash(station servers*),Bash(station help*)"
+
+"""
+The arguments that let Codex's sandbox reach this machine's own address (where the workspace's
+server is) and nothing more, for one session; none when there is nothing to add or it is not ours
+to add. The reasons, and the same rule, are in `bin/station` (`codex_reach`).
+"""
+function codex_reach(rest::Vector{String}; config_files=[joinpath(get(ENV, "CODEX_HOME", joinpath(homedir(), ".codex")), "config.toml"), joinpath(".codex", "config.toml")])::Vector{String}
+    get(ENV, "STATION_CODEX_SANDBOX", "") == "keep" && return String[]
+    theirs(a) = a in ("-s", "--sandbox", "-P", "--permission-profile", "--full-auto", "--dangerously-bypass-approvals-and-sandbox") ||
+        any(p -> startswith(a, p), ("--sandbox=", "--permission-profile=", "sandbox_mode=", "sandbox_workspace_write.", "default_permissions=", "permissions."))
+    any(theirs, rest) && return String[]
+    function setting(key)
+        value = ""
+        for file in config_files
+            isfile(file) || continue
+            for line in eachline(file)
+                m = match(Regex("^\\s*" * key * "\\s*=\\s*\"([^\"]*)\""), line)
+                m === nothing || (value = String(m.captures[1]))
+            end
+        end
+        value
+    end
+    loopback = "{ \"127.0.0.1\" = \"allow\" }"
+    mode = setting("sandbox_mode")
+    if !isempty(mode)
+        mode == "workspace-write" || return String[]
+        return ["-c", "sandbox_workspace_write.network_access=true", "-c", "features.network_proxy.enabled=true", "-c", "features.network_proxy.domains=" * loopback]
+    end
+    base = setting("default_permissions")
+    isempty(base) && (base = ":workspace")
+    base in (":workspace", ":read-only") || return String[]
+    ["-c", "default_permissions=\"spacestation\"", "-c", "permissions.spacestation.extends=\"$(base)\"",
+     "-c", "permissions.spacestation.network.enabled=true", "-c", "permissions.spacestation.network.domains=" * loopback, "-c", "features.network_proxy=true"]
+end
+
 """
 The command line that starts `agent` with the brief in its instructions, as the script does. `brief`
 is the file that holds the brief. `nothing` when the agent is not installed.
@@ -199,11 +238,12 @@ function station_agent_command(agent::AbstractString, rest::Vector{String}, brie
     if agent == "claude"
         # its own subcommands are not sessions: nothing to tell them
         (!isempty(rest) && rest[1] in ("mcp", "plugin", "plugins", "update", "doctor", "install", "auth", "setup-token", "agents", "config", "migrate-installer")) && return `$program $rest`
-        `$program --append-system-prompt-file $brief $rest`
+        # (what it may run without asking: the commands that read and show; see bin/station)
+        `$program --allowedTools $STATION_READS --append-system-prompt-file $brief $rest`
     elseif agent == "codex"
         # the value is TOML: a basic string
         text = "\"" * replace(AGENT_BRIEF, "\\" => "\\\\", "\"" => "\\\"", "\n" => "\\n") * "\""
-        `$program -c $("developer_instructions=" * text) $rest`
+        `$program $(codex_reach(rest)) -c $("developer_instructions=" * text) $rest`
     else
         # Gemini has no way to be given instructions for one session: it is told as its first
         # message, unless it was given one
@@ -319,7 +359,8 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
         if isempty(out)
             ct = lowercase(HTTP.header(r, "Content-Type", ""))
             ext = occursin("png", ct) ? "png" : occursin("jpeg", ct) ? "jpg" : occursin("svg", ct) ? "svg" : occursin("gif", ct) ? "gif" : "img"
-            out = "cell-$(first(f.cells[1], 8)).$ext"
+            # not into the person's folder: a figure fetched to be looked at is not a file of the project
+            out = joinpath(mkpath(joinpath(tempdir(), "station-figures")), "$(splitext(basename(nbp))[1])-$(first(f.cells[1], 8)).$ext")
         end
         write(out, r.body)
         println("wrote $out"); return 0

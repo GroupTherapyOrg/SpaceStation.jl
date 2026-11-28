@@ -66,18 +66,78 @@ end
     end
     withenv("PATH" => fake) do
         claude = Pluto.station_agent_command("claude", String[], brief)
-        @test claude.exec[2:end] == ["--append-system-prompt-file", brief]
-        @test Pluto.station_agent_command("claude", ["--model", "x"], brief).exec[2:end] == ["--append-system-prompt-file", brief, "--model", "x"]
+        @test claude.exec[2:end] == ["--allowedTools", Pluto.STATION_READS, "--append-system-prompt-file", brief]
+        # what it may run unasked reads and shows; what runs code or writes a file is not in it
+        @test all(v -> occursin("Bash(station $(v)", Pluto.STATION_READS), ("guide", "context", "check", "status", "output", "open", "show"))
+        @test !any(v -> occursin("station $(v)", Pluto.STATION_READS), ("run", "restart", "interrupt", "new", "figure", "claude", "codex"))
+        @test occursin("STATION_READS=\"$(Pluto.STATION_READS)\"", Pluto.STATION_SCRIPT)          # the script's is the same list
+        @test Pluto.station_agent_command("claude", ["--model", "x"], brief).exec[end-1:end] == ["--model", "x"]
         @test Pluto.station_agent_command("claude", ["mcp", "list"], brief).exec[2:end] == ["mcp", "list"]   # not a session: told nothing
-        codex = Pluto.station_agent_command("codex", ["resume"], brief)
-        @test codex.exec[2] == "-c" && startswith(codex.exec[3], "developer_instructions=\"You are in a terminal of SpaceStation")
-        @test !occursin('\n', codex.exec[3]) && endswith(codex.exec[3], "\"") && codex.exec[end] == "resume"
+        codex = withenv("CODEX_HOME" => mktempdir()) do
+            Pluto.station_agent_command("codex", ["resume"], brief)
+        end
+        told = findfirst(startswith("developer_instructions="), codex.exec)
+        @test told !== nothing && codex.exec[told-1] == "-c" && startswith(codex.exec[told], "developer_instructions=\"You are in a terminal of SpaceStation")
+        @test !occursin('\n', codex.exec[told]) && endswith(codex.exec[told], "\"") && codex.exec[end] == "resume"
         gemini = Pluto.station_agent_command("gemini", String[], brief)
         @test gemini.exec[2] == "-i" && occursin("station guide notebook", gemini.exec[3])
         @test Pluto.station_agent_command("gemini", ["fix the bug"], brief).exec[2:end] == ["fix the bug"]      # it was given its first message
     end
     withenv("PATH" => mktempdir()) do
         @test Pluto.station_agent_command("claude", String[], brief) === nothing                              # not installed
+    end
+end
+
+# Codex runs a session's commands in a sandbox without network, this machine's own address
+# included: `station` could not reach the workspace's server from it. A session started through
+# `station codex` is given the least that mends it, and only where that is ours to give.
+@testset "station codex: its sandbox may reach this machine, and no more is changed" begin
+    home = mktempdir()
+    config = joinpath(home, "config.toml")
+    reach(rest=String[]) = Pluto.codex_reach(rest; config_files=[config])
+    profile = reach()
+    # as the person has it (the default: their workspace), plus one address
+    @test "default_permissions=\"spacestation\"" in profile && "permissions.spacestation.extends=\":workspace\"" in profile
+    @test "permissions.spacestation.network.domains={ \"127.0.0.1\" = \"allow\" }" in profile
+    @test "features.network_proxy=true" in profile                       # without it "network on" is ALL of the network
+    @test !any(a -> occursin("danger", a) || occursin("\"*\"", a) || occursin("network_access=true", a), profile)
+    write(config, "model = \"x\"\ndefault_permissions = \":read-only\"\n")
+    @test "permissions.spacestation.extends=\":read-only\"" in reach()    # a stricter one stays the base
+    write(config, "default_permissions = \"mine\"\n")
+    @test isempty(reach())                                                # a profile of their own making: not ours to add to
+    write(config, "default_permissions = \":danger-full-access\"\n")
+    @test isempty(reach())                                                # no sandbox to reach out of
+    # the older settings
+    write(config, "sandbox_mode = \"workspace-write\"\n")
+    legacy = reach()
+    @test "sandbox_workspace_write.network_access=true" in legacy && "features.network_proxy.enabled=true" in legacy
+    @test "features.network_proxy.domains={ \"127.0.0.1\" = \"allow\" }" in legacy && !any(startswith("default_permissions"), legacy)
+    write(config, "sandbox_mode = \"read-only\"\n")
+    @test isempty(reach())
+    # what the person said for this session stands
+    rm(config)
+    for theirs in (["-s", "read-only"], ["--sandbox=workspace-write"], ["-P", "mine"], ["-c", "sandbox_mode=read-only"], ["-c", "default_permissions=\"x\""], ["--full-auto"])
+        @test isempty(reach(theirs))
+    end
+    withenv("STATION_CODEX_SANDBOX" => "keep") do
+        @test isempty(reach())
+    end
+    @test !isempty(reach(["resume", "--last"]))
+    # the script's rule is the same one
+    if !Sys.iswindows()
+        script = joinpath(mktempdir(), "station")
+        write(script, Pluto.STATION_SCRIPT)
+        probe = """. /dev/stdin <<'SRC'\n$(match(r"CODEX_REACH=\(\)\ncodex_reach\(\) \{.*?\n\}\n"s, Pluto.STATION_SCRIPT).match)SRC\ncodex_reach "\$@"; printf '%s\\n' \${CODEX_REACH[@]+"\${CODEX_REACH[@]}"}"""
+        from_script(rest, text) = (text === nothing ? rm(config; force=true) : write(config, text); cd(mktempdir()) do
+            withenv("CODEX_HOME" => home, "STATION_CODEX_SANDBOX" => nothing) do
+                filter(a -> a != "-c" && !isempty(a), readlines(`bash -c $probe station-probe $rest`))
+            end
+        end)
+        for (rest, text) in ((String[], nothing), (String[], "default_permissions = \":read-only\"\n"), (String[], "default_permissions = \"mine\"\n"),
+                             (String[], "sandbox_mode = \"workspace-write\"\n"), (["-s", "read-only"], nothing), (["-c", "sandbox_mode=read-only"], nothing))
+            text === nothing ? rm(config; force=true) : write(config, text)
+            @test from_script(rest, text) == filter(!=("-c"), reach(rest))
+        end
     end
 end
 
