@@ -185,7 +185,7 @@ end
             # the folder an agent is given whole (Antigravity) holds the brief as its AGENTS.md, and nothing else
             @test readdir(joinpath(dir, "spacestation-agent", "agy")) == ["AGENTS.md"]
             @test read(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md"), String) == Pluto.AGENT_BRIEF_AGY
-            @test !iswritable(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md")) || Sys.iswindows()   # not an agent's to change
+            @test uperm(joinpath(dir, "spacestation-agent", "agy", "AGENTS.md")) & 0x02 == 0                # not an agent's to change
             @test Pluto.ensure_agent_tools() == dir                       # the same one again
             # the script reads its guide from beside itself, with no server
             @test occursin("Cell order", read(`$(joinpath(dir, "station")) guide notebook`, String))
