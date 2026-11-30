@@ -1,2 +1,2 @@
 import Pluto
-Pluto.run()
+Pluto.run_server()

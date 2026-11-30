@@ -76,7 +76,7 @@ echo "--- starting server on $WS (log: $SERVER_LOG)"
 export SPACESTATION_AGENTS_MD=0
 julia --project="$REPO" -e "
     import SpaceStation
-    SpaceStation.run(
+    SpaceStation.run_server(
         port=$PORT,
         launch_browser=false,
         require_secret_for_access=false,

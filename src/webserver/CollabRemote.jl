@@ -1815,7 +1815,14 @@ const TUNNEL_WATCHDOG_PAUSED = Ref(false)
 function start_tunnel_watchdog!()
     TUNNEL_WATCHDOG[] === nothing || return
     TUNNEL_WATCHDOG[] = @asynclog while true
-        sleep(TUNNEL_WATCHDOG_PERIOD)
+        try
+            sleep(TUNNEL_WATCHDOG_PERIOD)
+        catch
+            # A process that is leaving closes its timers under every task that sleeps, and each one
+            # wakes with an EOFError: that was logged as "A background task failed" at the end of
+            # every hub, on the screen of whoever had just stopped it.
+            break
+        end
         TUNNEL_WATCHDOG_PAUSED[] && continue
         try
             _supervise_tunnels_once()

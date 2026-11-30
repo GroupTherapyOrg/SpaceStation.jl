@@ -52,28 +52,53 @@ function swallow_exception(f, exception_type::Type{T}) where {T}
 end
 
 """
-    Pluto.run()
+    SpaceStation.run()
+    SpaceStation.run("folder")
+    SpaceStation.run("notebook.jl")
 
-Start Pluto!
+Start SpaceStation. This is the `spacestation` command, from Julia: the launcher, a folder opened
+as a workspace, or one notebook, and whatever one of the two starts the other starts too.
 
-## Keyword arguments
-You can configure some of Pluto's more technical behaviour using keyword arguments, but this is mostly meant to support testing and strange setups like Docker. If you want to do something exciting with Pluto, you can probably write a creative notebook to do it!
+| the command | from Julia |
+|:--|:--|
+| `spacestation` | `SpaceStation.run()` |
+| `spacestation ~/project` | `SpaceStation.run("~/project")` |
+| `spacestation notebook.jl` | `SpaceStation.run("notebook.jl")` |
+| `--port 1234` | `port=1234` |
+| `--autorun` | `on_code_change="autorun"` |
+| `--no-browser` | `launch_browser=false` |
+| `--agents-md`, `--no-agents-md` | `agents_md=true`, `agents_md=false` |
 
-    Pluto.run(; kwargs...)
+It returns when SpaceStation has stopped (Ctrl-C stops it). The launcher and a folder are served by
+a hub, which is a process of its own (as it is for the command): this call starts it and waits.
 
-For the full list, see the [`Pluto.Configuration`](@ref) module. Some **common parameters**:
-
-- `launch_browser`: Optional. Whether to launch the system default browser. Disable this on SSH and such.
-- `host`: Optional. The default `host` is `"127.0.0.1"`. For wild setups like Docker and heroku, you might need to change this to `"0.0.0.0"`.
-- `port`: Optional. The default `port` is `1234`.
-- `auto_reload_from_file`: Reload when the `.jl` file is modified. The default is `false`.
-
-## Technobabble
-
-This will start the static HTTP server and a WebSocket server. The server runs _synchronously_ (i.e. blocking call) on `http://[host]:[port]/`.
-Pluto notebooks can be started from the main menu in the web browser.
+For one server in this process, with every keyword of `Pluto.run`, call [`run_server`](@ref).
+`run(notebook=…)`, `run(hub=…)` and `run(::ServerSession)` are that already, as they were.
 """
-function run(; kwargs...)
+function run(target::Union{Nothing,AbstractString}=nothing; kwargs...)
+    request = run_request(target; kwargs...)
+    request.server && return run_server(; request.kwargs...)
+    launch(request.target; request.options...)
+    nothing
+end
+
+"""
+    SpaceStation.run_server(; kwargs...)
+
+One server, in this process: what `Pluto.run(; kwargs...)` is. It serves one folder (`workspace=`),
+one notebook (`notebook=`), or neither, and it runs the notebooks itself. A hub starts one of these
+for each folder; tests and programs that embed a server start one directly.
+
+For the full list of keywords, see the [`Configuration`](@ref) module. Some common ones:
+
+- `launch_browser`: whether to open the system's browser. Turn it off over SSH.
+- `host`: `"127.0.0.1"` by default; for Docker and the like, `"0.0.0.0"`.
+- `port`: `1234` by default.
+- `auto_reload_from_file`: reload when the `.jl` file is changed.
+
+The call blocks: the server runs until it is stopped.
+"""
+function run_server(; kwargs...)
     options = Configuration.from_flat_kwargs(; kwargs...)
     run(options)
 end
@@ -102,7 +127,7 @@ function port_serversocket(hostIP::Sockets.IPAddr, favourite_port, port_hint)
         serversocket = try
             listen_socket(hostIP, port)
         catch e
-            error("Cannot listen on port $port. It may already be in use, or you may not have sufficient permissions. Use Pluto.run() to automatically select an available port.")
+            error("Cannot listen on port $port. It may already be in use, or you may not have sufficient permissions. Leave `port` out to have a free one chosen.")
         end
         return port, serversocket
     end
@@ -366,7 +391,8 @@ function run!(session::ServerSession)
     on_shutdown() = @sync begin
         # Called by `Base.close(::RunningPlutoServer)` before the HTTP server is closed, and by
         # `request_server_shutdown()`: through `shutdown_once` below, never directly.
-        @info("\nClosing SpaceStation... Restart Julia for a fresh session. \n\nHave a nice day! 🎈🏝\n\n")
+        # (a hub is a process of its own: the Julia that started it has nothing of it loaded, and needs no restart)
+        @info(session.options.server.hub ? "\nClosing SpaceStation...\n\nHave a nice day! 🎈🏝\n\n" : "\nClosing SpaceStation... Restart Julia for a fresh session. \n\nHave a nice day! 🎈🏝\n\n")
         session.options.server.hub && Threads.atomic_sub!(HOST_PAGE_SERVERS, 1)
         try
             isfile(registry_file) && rm(registry_file)
