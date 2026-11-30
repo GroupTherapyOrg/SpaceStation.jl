@@ -494,12 +494,32 @@ end
 
 # --- the API routes ---
 
+# A cell that does not run: disabled itself, or downstream of a cell that is. Said in every answer
+# about a cell, because nothing else tells it apart from a cell that simply has not run yet (no
+# output, no error), and an agent that cannot tell asks for it to be run again and again.
+_api_cell_is_off(cell::Cell) = is_disabled(cell) || cell.depends_on_disabled_cells
+
+"The states of a cell as words, for the text answers: `fresh`, or what applies of STALE, COLD, …"
+function _api_cell_state(cell::Cell)::String
+    flags = String[]
+    cell.stale && push!(flags, "STALE")
+    cell.workspace_cold && push!(flags, "COLD")
+    cell.running && push!(flags, "RUNNING")
+    cell.queued && push!(flags, "QUEUED")
+    cell.errored && push!(flags, "ERRORED")
+    is_disabled(cell) ? push!(flags, "DISABLED") :
+    cell.depends_on_disabled_cells && push!(flags, "DISABLED-UPSTREAM")
+    isempty(flags) ? "fresh" : join(flags, ",")
+end
+
 function _api_cell_pairs(cell::Cell)::Vector{Pair}
     Pair[
         "cell_id" => string(cell.cell_id),
         "code" => cell.code,
         "stale" => cell.stale,
         "workspace_cold" => cell.workspace_cold,
+        "disabled" => is_disabled(cell),
+        "depends_on_disabled_cells" => cell.depends_on_disabled_cells,
         "queued" => cell.queued,
         "running" => cell.running,
         "errored" => cell.errored,
@@ -511,13 +531,7 @@ function _api_cell_pairs(cell::Cell)::Vector{Pair}
 end
 
 function _api_cell_text_line(notebook::Notebook, i::Integer, cell::Cell)::String
-    flags = String[]
-    cell.stale && push!(flags, "STALE")
-    cell.workspace_cold && push!(flags, "COLD")
-    cell.running && push!(flags, "RUNNING")
-    cell.queued && push!(flags, "QUEUED")
-    cell.errored && push!(flags, "ERRORED")
-    flag_str = isempty(flags) ? "fresh" : join(flags, ",")
+    flag_str = _api_cell_state(cell)
     first_line = first(split(cell.code, '\n'; limit=2))
     out_first = first(split(_text_representation(cell), '\n'; limit=2))
     "[$i] $(cell.cell_id) $flag_str\n    code: $first_line\n    output: $out_first"
@@ -526,12 +540,13 @@ end
 function _api_notebook_text(notebook::Notebook, session::ServerSession)::String
     n_stale = count(c -> c.stale, notebook.cells)
     n_cold = count(c -> c.workspace_cold, notebook.cells)
+    n_off = count(_api_cell_is_off, notebook.cells)
     header = """
     notebook: $(notebook.path)
     notebook_id: $(notebook.notebook_id)
     process: $(notebook.process_status)
     mode: $(is_lazy(session) ? "lazy" : "autorun")
-    cells: $(length(notebook.cells)) ($(n_stale) stale, $(n_cold) cold)
+    cells: $(length(notebook.cells)) ($(n_stale) stale, $(n_cold) cold$(n_off == 0 ? "" : ", $(n_off) disabled"))
     """
     body = join((_api_cell_text_line(notebook, i, c) for (i, c) in enumerate(notebook.cells)), "\n")
     header * "\n" * body * "\n"
@@ -726,11 +741,7 @@ function register_collab_api!(router, session::ServerSession)
         cell = notebook.cells_dict[cid]
         full = _text_representation(cell; limit=200_000)
         if fmt_text
-            flags = String[]
-            cell.stale && push!(flags, "STALE"); cell.workspace_cold && push!(flags, "COLD")
-            cell.running && push!(flags, "RUNNING"); cell.queued && push!(flags, "QUEUED")
-            cell.errored && push!(flags, "ERRORED")
-            state = isempty(flags) ? "fresh" : join(flags, ",")
+            state = _api_cell_state(cell)
             body = "cell: $(cell.cell_id)\nstate: $(state)\nmime: $(cell.output.mime)\n\ncode:\n$(cell.code)\n\noutput:\n$(full)\n"
             HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], body)
         else
@@ -738,6 +749,7 @@ function register_collab_api!(router, session::ServerSession)
                 "cell_id" => string(cell.cell_id),
                 "code" => cell.code,
                 "stale" => cell.stale, "workspace_cold" => cell.workspace_cold,
+                "disabled" => is_disabled(cell), "depends_on_disabled_cells" => cell.depends_on_disabled_cells,
                 "queued" => cell.queued, "running" => cell.running, "errored" => cell.errored,
                 "mime" => string(cell.output.mime),
                 "output_text" => full,
@@ -843,13 +855,18 @@ function register_collab_api!(router, session::ServerSession)
             update_save_run!(session, notebook, cells; run_async=false, save=true, auto_solve_multiple_defs=true)
         end
 
+        # A cell that was asked for and is switched off did not run, and is not counted as if it had:
+        # "ok (62 cells ran)" for 62 disabled cells is how an agent comes to run them over and over.
+        n_off = count(_api_cell_is_off, cells)
+        n_ran = length(cells) - n_off
         n_errored = count(c -> c.errored, cells)
         headers = [
             "Content-Type" => fmt_text ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
-            "X-SpaceStation-Cells-Ran" => string(length(cells)),
+            "X-SpaceStation-Cells-Ran" => string(n_ran),
             "X-SpaceStation-Cells-Errored" => string(n_errored),
+            "X-SpaceStation-Cells-Disabled" => string(n_off),
             # Pre-release aliases, for a client older than this server.
-            "X-Pluto-Cells-Ran" => string(length(cells)),
+            "X-Pluto-Cells-Ran" => string(n_ran),
             "X-Pluto-Cells-Errored" => string(n_errored),
         ]
         if fmt_text
@@ -858,13 +875,15 @@ function register_collab_api!(router, session::ServerSession)
                 requested = cell_id(c) ∈ requested_ids ? "" : " (pulled in)"
                 push!(lines, _api_cell_text_line(notebook, i, c) * requested)
             end
-            push!(lines, n_errored == 0 ? "RESULT: ok ($(length(cells)) cells ran)" : "RESULT: errored ($(n_errored) of $(length(cells)) cells errored)")
+            off_note = n_off == 0 ? "" : "; $(n_off) disabled, not run: a cell runs again once `disabled = true` is taken off it, or off the cell it depends on"
+            push!(lines, (n_errored == 0 ? "RESULT: ok ($(n_ran) cells ran)" : "RESULT: errored ($(n_errored) of $(n_ran) cells errored)") * off_note)
             HTTP.Response(200, headers, join(lines, "\n") * "\n")
         else
             body = _json(Pair[
                 "ok" => n_errored == 0,
-                "cells_ran" => length(cells),
+                "cells_ran" => n_ran,
                 "cells_errored" => n_errored,
+                "cells_disabled" => n_off,
                 "cells" => [vcat(_api_cell_pairs(c), Pair["pulled_in" => cell_id(c) ∉ requested_ids]) for c in cells],
             ])
             HTTP.Response(200, headers, body * "\n")
@@ -1224,24 +1243,29 @@ function register_collab_api!(router, session::ServerSession)
         restart_notebook_process!(session, notebook; run_async=false) ||
             return _api_error(409, "a restart is already in progress — wait for it and check `status`", fmt_text)
 
+        n_off = count(_api_cell_is_off, notebook.cells)
+        n_ran = length(notebook.cells) - n_off
         n_errored = count(c -> c.errored, notebook.cells)
         headers = [
             "Content-Type" => fmt_text ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
-            "X-SpaceStation-Cells-Ran" => string(length(notebook.cells)),
+            "X-SpaceStation-Cells-Ran" => string(n_ran),
             "X-SpaceStation-Cells-Errored" => string(n_errored),
-            "X-Pluto-Cells-Ran" => string(length(notebook.cells)),
+            "X-SpaceStation-Cells-Disabled" => string(n_off),
+            "X-Pluto-Cells-Ran" => string(n_ran),
             "X-Pluto-Cells-Errored" => string(n_errored),
         ]
         if fmt_text
             lines = [_api_cell_text_line(notebook, i, c) for (i, c) in enumerate(notebook.cells)]
-            push!(lines, n_errored == 0 ? "RESULT: restarted, $(length(notebook.cells)) cells ran ok" : "RESULT: restarted, $(n_errored) of $(length(notebook.cells)) cells errored")
+            off_note = n_off == 0 ? "" : "; $(n_off) disabled, not run"
+            push!(lines, (n_errored == 0 ? "RESULT: restarted, $(n_ran) cells ran ok" : "RESULT: restarted, $(n_errored) of $(n_ran) cells errored") * off_note)
             HTTP.Response(200, headers, join(lines, "\n") * "\n")
         else
             body = _json(Pair[
                 "ok" => n_errored == 0,
                 "restarted" => true,
-                "cells_ran" => length(notebook.cells),
+                "cells_ran" => n_ran,
                 "cells_errored" => n_errored,
+                "cells_disabled" => n_off,
                 "process_status" => notebook.process_status,
                 "cells" => [_api_cell_pairs(c) for c in notebook.cells],
             ])
