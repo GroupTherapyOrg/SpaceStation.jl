@@ -401,6 +401,9 @@ const AGENT_GUIDE = Dict{String,String}(
     - A notebook that is not open yet is opened by these commands (it appears as a tab in the
       person's browser, behind what they are reading). COLD means its outputs are from an earlier
       session and it has not run in this one: `run --stale` runs what is needed.
+    - DISABLED is a cell the person switched off (`disabled = true` in the file), and
+      DISABLED-UPSTREAM one that depends on such a cell. Neither runs, and neither is stale: that
+      is the notebook as they want it, not something to repair. Do not switch a cell on unasked.
     - Outputs are also kept in `<notebook.jl>.pluto-cache.toml`, readable without a server.
 
     You and the person can work at once. Runs of one notebook wait for each other, so nothing runs

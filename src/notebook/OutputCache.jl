@@ -193,7 +193,9 @@ function load_output_cache!(notebook::Notebook)::Bool
             cell.published_objects = d.published_objects
         end
         d.text === nothing || !isempty(cell.output_text) || (cell.output_text = d.text)
-        cell.workspace_cold = true
+        # A cell that is switched off (disabled, or downstream of a disabled cell) is not missing from
+        # the workspace: it is not meant to be in it.
+        cell.workspace_cold = !cell.depends_on_disabled_cells
     end
     return true
 end

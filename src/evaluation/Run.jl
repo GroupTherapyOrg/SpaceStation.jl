@@ -93,6 +93,12 @@ function run_reactive_core!(
         cell.running = false
         cell.queued = false
         cell.depends_on_disabled_cells = true
+        # This run is what switches the cell off (its variables are deleted below, with everything
+        # else this run replaces). That is all there is to do for it: no change of it is waiting to
+        # run, and nothing of it is missing from the workspace. Left marked, a disabled cell stayed
+        # "changed but not run" through every run and every reopening of the notebook.
+        cell.stale = false
+        cell.workspace_cold = false
     end
 
     new_topology = PlutoDependencyExplorer.exclude_roots(new_topology, indirectly_deactivated)
@@ -469,12 +475,42 @@ function record_execution_key!(cell::Cell, code::AbstractString=cell.code)
 end
 
 """
+The cells that do not run as the notebook stands now: the disabled ones and everything that depends on
+them. This is read from the topology, so it is current after a change that has not run yet;
+`cell.depends_on_disabled_cells` says the same of the last run (or of the file, for a notebook that has
+not run), which is when a cell's variables left the workspace.
+"""
+function deactivated_cells(notebook::Notebook, topology::NotebookTopology=notebook.topology)::Set{Cell}
+	disabled = filter(is_disabled, notebook.cells)
+	isempty(disabled) && return Set{Cell}()
+	Set{Cell}(collect(topological_order_cached(topology, disabled; allow_multiple_defs=true, skip_at_partial_multiple_defs=true)))
+end
+
+"""
 Clear stale marks that can be *proven* unnecessary: the cell's current execution key (own code + immediate upstream result hashes) matches the key that produced its displayed output. This is what makes reverting an edit un-stale a cell without running it, and what decides which cached outputs to trust when a notebook is reopened. Cells marked `always_stale` are never cleared. Returns the cleared cells.
 """
 function verify_stale!(notebook::Notebook)::Vector{Cell}
 	cleared = Cell[]
-	for cell in collect(notebook._cached_topological_order)
+	off_now = nothing # worked out for the first marked cell: nobody is marked on most calls
+	for cell in notebook.cells
 		cell.stale || continue
+		off_now === nothing && (off_now = deactivated_cells(notebook))
+		if cell.depends_on_disabled_cells
+			# The cell is switched off, and that is in effect: it has no variables in the workspace.
+			if cell ∈ off_now
+				# Still off: there is nothing of it to run, whatever its code says now.
+				cell.stale = false
+				push!(cleared, cell)
+			end
+			# Otherwise the file has switched it on again, and it has to run to exist: its key may
+			# well match the output it had before it was switched off, which proves nothing here.
+			continue
+		elseif cell ∈ off_now
+			# Switched off in the file, and no run has taken that in: its variables are still in the
+			# workspace and what depends on it still shows values. That change waits to run like any
+			# other, and the key cannot see it (the code is the same).
+			continue
+		end
 		is_always_stale(cell) && continue
 		if current_execution_key(cell) == cell.execution_key_produced
 			cell.stale = false
