@@ -1016,7 +1016,7 @@ function register_collab_api!(router, session::ServerSession)
 
     function serve_api_workspace(request::HTTP.Request)
         ws = _workspace_root(request)
-        ws === nothing && return _api_error(404, "this server has no workspace folder — start with SpaceStation.run(workspace=\"/path\")", false)
+        ws === nothing && return _api_error(404, "this server has no workspace folder — start with SpaceStation.run(\"/path\")", false)
         root = tamepath(ws)
         isdir(root) || return _api_error(404, "workspace folder does not exist: $root", false)
         query = HTTP.queryparams(HTTP.URI(request.target))
@@ -1048,7 +1048,7 @@ function register_collab_api!(router, session::ServerSession)
     # and needed an entry budget to stay bounded, which is what used to hide files.
     function serve_api_workspace_listing(request::HTTP.Request)
         ws = _workspace_root(request)
-        ws === nothing && return _api_error(404, "this server has no workspace folder — start with SpaceStation.run(workspace=\"/path\")", false)
+        ws === nothing && return _api_error(404, "this server has no workspace folder — start with SpaceStation.run(\"/path\")", false)
         root = tamepath(ws)
         query = HTTP.queryparams(HTTP.URI(request.target))
         path = haskey(query, "path") ? tamepath(query["path"]) : root

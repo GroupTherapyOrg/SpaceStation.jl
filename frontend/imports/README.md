@@ -48,7 +48,7 @@ Keep this pattern when adding any new dep whose npm package name would collide w
    cd frontend && npm install
    cd .. && tsc --noEmit --strictNullChecks false
    ```
-6. **Smoke-test in dev.** Run Pluto (`julia --project=. -e 'import Pluto; Pluto.run()'`), hard-reload the browser, and exercise the feature the dep powers (open a notebook, run a cell with rich output, edit code, change locale, etc.). Cached CDN responses sit in `frontend/.parcel-cache/` — wipe it if you see stale code.
+6. **Smoke-test in dev.** Run Pluto (`julia --project=. -e 'import SpaceStation; SpaceStation.run_server()'`), hard-reload the browser, and exercise the feature the dep powers (open a notebook, run a cell with rich output, edit code, change locale, etc.). Cached CDN responses sit in `frontend/.parcel-cache/` — wipe it if you see stale code.
 7. **Bundle-test.** From `frontend-bundler/`:
    ```bash
    rm -rf ../frontend/.parcel-cache ../frontend-dist ../frontend-dist-offline

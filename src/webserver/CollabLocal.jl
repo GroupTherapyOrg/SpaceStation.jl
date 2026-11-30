@@ -158,6 +158,9 @@ function _local_spawn_task!(s::LocalSession)
         # compiled), which on a cluster is not what this hub runs from (UserEnv.jl).
         projdir = user_project_dir()
         env = _child_env(s.path)
+        # `run`, and not `run_server`: in a workspace server's process `run` is that server (the variable
+        # in its environment says so: see `run_request`), and it is that in every version, so this
+        # line does not depend on which SpaceStation the project below resolves to.
         code = "import SpaceStation; SpaceStation.run(workspace=ENV[\"SPACESTATION_CHILD_WORKSPACE\"], launch_browser=false)"
         # SERVER_THREAD_FLAGS last, so it wins over any --threads julia_cmd() copied from the hub: see Offload.jl.
         cmd = setenv(_via_local_shell(`$(user_julia_command()) $(SERVER_THREAD_FLAGS) --project=$(projdir) -e $(code)`), env)

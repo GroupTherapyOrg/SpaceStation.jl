@@ -2,7 +2,7 @@
 // state-changing HTTP API. Proves the cross-site-WebSocket-hijack / same-site-CSRF → RCE holes
 // are closed WITHOUT breaking legitimate same-origin or non-browser (no-Origin) clients.
 //
-//   julia --project=. -e 'import SpaceStation; SpaceStation.run(port=7799, launch_browser=false)'
+//   julia --project=. -e 'import SpaceStation; SpaceStation.run_server(port=7799, launch_browser=false)'
 //   PLUTO_SECRET=<secret> node test/terminal_origin.mjs 7799
 //
 // Needs node ≥22 (global WebSocket + fetch). The undici WebSocket client sends NO Origin header,

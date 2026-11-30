@@ -62,7 +62,11 @@ julia -e 'import Pkg; Pkg.Apps.update("SpaceStation")'
 <br>
 
 - **From the Julia REPL, or on Julia 1.10 and 1.11** (which have no apps): `import Pkg; Pkg.add("SpaceStation")`, then
-  `import SpaceStation; SpaceStation.run()`. Every `Pluto.run` keyword works.
+  `import SpaceStation; SpaceStation.run()`. It is the command, from Julia, and starts the same thing:
+  `SpaceStation.run("~/project")`, `SpaceStation.run("notebook.jl")`, with `port=1234`,
+  `on_code_change="autorun"`, `launch_browser=false`. Ctrl-C stops it.
+- **One server in your own process**, with every `Pluto.run` keyword (for tests, Docker, a program that
+  embeds a server): `SpaceStation.run_server(; kwargs...)`.
 - **The development version:** `Pkg.Apps.add(url="https://github.com/GroupTherapyOrg/SpaceStation.jl")`.
 - **Remove it:** `Pkg.Apps.rm("SpaceStation")`.
 

@@ -60,7 +60,8 @@ Release gotchas that still apply:
 ### Running Pluto locally (dev)
 ```julia
 julia --project=. -e 'import Pkg; Pkg.instantiate()'
-julia --project=. -e 'import Pluto; Pluto.run()'
+julia --project=. -e 'import SpaceStation; SpaceStation.run_server()'   # one server, this checkout's frontend
+julia --project=. -e 'import SpaceStation; SpaceStation.run()'          # what `spacestation` starts: a hub
 ```
 The server serves `frontend/` directly — edits to JS/CSS need only a browser reload. The exception is a workspace hub (`spacestation`, `hub=true`), which keeps frontend files in memory: start it with `SPACESTATION_DEV_ASSETS=1` while working on the shell (`frontend/land.js`, `frontend/land.css`) so a reload shows the edit. With `frontend-dist/` present (e.g. after a bundler run), the server serves that instead; delete or rename it to go back to dev mode.
 
@@ -78,7 +79,7 @@ To run a single file, edit `test/runtests.jl` (the file has a comment at the top
 npm install
 # in another terminal, start Pluto on a known port:
 PLUTO_PORT=2345 julia --project=/path/to/Pluto -e \
-  'import Pluto; Pluto.run(port=2345, require_secret_for_access=false, launch_browser=false)'
+  'import SpaceStation; SpaceStation.run_server(port=2345, require_secret_for_access=false, launch_browser=false)'
 # then:
 PLUTO_PORT=2345 npm run test                                    # headless
 HEADLESS=false PLUTO_PORT=2345 npm run test                     # watch the browser
