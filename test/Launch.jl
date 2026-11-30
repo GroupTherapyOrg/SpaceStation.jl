@@ -161,7 +161,12 @@ end
             @test occursin(r"\"hub\":\s*true", config)                                # the launcher is a hub's
             # the folder is a workspace of that hub, at the hub's /w/<id>/ (starting, or already up)
             # (by its name: how a path is spelled, short or long, linked or not, is the hub's to say)
-            listed = String(ask(s, "/api/v1/local/list").body)
+            # (and in a moment: the hub answers from the instant it listens, and opens the folder next)
+            listed = ""
+            timedwait(60.0; pollint=0.25) do
+                listed = String(ask(s, "/api/v1/local/list").body)
+                occursin("opened by run", listed)
+            end
             @test occursin("opened by run", listed)
             @test occursin(r"\"url\":\s*\"/w/[0-9a-f]{16}/\"", listed) || occursin(r"\"state\":\s*\"starting\"", listed)
             # and an address only a hub has is answered as a hub answers it, not with "Not found!"
