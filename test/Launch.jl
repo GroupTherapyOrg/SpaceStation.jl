@@ -180,11 +180,12 @@ end
         # its connection file with it. It used to stay, with its workspace servers, until found by hand.
         if from_julia.connection !== nothing
             kill(from_julia.proc, Base.SIGKILL)
-            gone = timedwait(60.0; pollint=0.5) do
-                SpaceStation._read_hub_connection(from_julia.servers) === nothing &&
-                    (try Sockets.close(Sockets.connect(Sockets.localhost, from_julia.port)); false catch; true end)
-            end
-            @test gone == :ok
+            answers() = try Sockets.close(Sockets.connect(Sockets.localhost, from_julia.port)); true catch; false end
+            @test timedwait(() -> !answers(), 60.0; pollint=0.5) == :ok              # on every system: the hub is gone
+            # Where a hub outlives what started it (Unix), going is its own ordinary shutdown, and its
+            # connection file goes with it. (On Windows a process takes those it started with it, at
+            # once, and whether one is running cannot be asked there: `_pid_alive`.)
+            Sys.isunix() && @test timedwait(() -> SpaceStation._read_hub_connection(from_julia.servers) === nothing, 60.0; pollint=0.5) == :ok
         end
     finally
         stopped(from_julia)
