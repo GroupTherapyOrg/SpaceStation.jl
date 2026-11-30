@@ -1,5 +1,129 @@
 # Changelog
 
+## [0.11.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.11.1...v0.11.2) (2026-11-30)
+
+### Bug Fixes
+
+* a workspace on another machine no longer opens as "Not found!" when SpaceStation was started with `SpaceStation.run()` ([#156](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/156))
+  * a server started that way is not a hub, and listed the machine's workspaces at an address only a hub can serve. It now opens the machine at the machine's own address
+* an address of a workspace that leads nowhere (an old tab after a restart, a machine that is not connected yet) is a page that says what is the matter and links to the launcher, where it was a line of JSON ([#156](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/156))
+
+## [0.11.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.11.0...v0.11.1) (2026-11-30)
+
+### Bug Fixes
+
+* a disabled cell is not "changed but not run", in the browser or for an agent ([#154](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/154))
+  * a disabled cell, and every cell that depends on it, stayed marked as changed through every run and every reopening of the notebook. The browser kept counting them, `station status` listed them as STALE, and `station run --stale` answered "ok (62 cells ran)" for 62 cells of which none ran
+  * switching a cell off by editing the file now waits for a run like any other change, and a cell switched on again in the file runs
+  * `station status`, `output`, `run` and `restart` say DISABLED and DISABLED-UPSTREAM, and count such cells as disabled, not as run
+
+## [0.11.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.10.3...v0.11.0) (2026-11-28)
+
+### Features
+
+* agents in the terminal: station, the one command; Claude Code, Codex and Antigravity started knowing where they are ([#151](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/151))
+  * the terminal's agent button starts Claude Code, Codex or Antigravity, or an agent of your own (a line in `~/.config/spacestation/agents`), with what it needs to know in its instructions for that session. Nothing is set up and nothing is written into the project
+  * `station` is the one command: `guide`, `context` (what you are looking at), `new`, `open`, `show --cell`, `check` (is the file a notebook that opens and can run), `id`, `agents`, and `status` / `run` / `output` / `figure` as before. A notebook that is not open is opened behind what you are reading
+  * `pluto-collab` and `spacestation collab` are gone: `station` does all of it. The block in `AGENTS.md` is three lines, and is never written unasked
+  * sandboxes: a Codex session started through `station` may reach this machine's own address and nothing else; `station` runs outside Claude Code's sandbox where that is on; Antigravity is told to run it outside its own. Running a notebook stays yours to allow
+
+### Bug Fixes
+
+* closing a terminal whose shell would not go (one with an agent in it) no longer freezes the whole hub ([#151](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/151))
+* a server started from inside an agent's shell no longer passes that agent's session on to every terminal ([#151](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/151))
+* the buttons that make a new terminal stay in sight when the tabs overflow ([#151](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/151))
+
+## [0.10.3](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.10.2...v0.10.3) (2026-11-27)
+
+### Bug Fixes
+
+* the mouse reaches programs in a terminal on Windows 10 (the wheel scrolls, a click clicks) ([#149](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/149))
+
+## [0.10.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.10.1...v0.10.2) (2026-11-18)
+
+### Bug Fixes
+
+* two nodes of one cluster at once: a secret is proven before it is used, and an installed version is never changed ([#146](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/146))
+* text selected in a program that takes the mouse can be copied from the terminal ([#147](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/147))
+
+## [0.10.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.10.0...v0.10.1) (2026-11-17)
+
+### Bug Fixes
+
+* no focus ring around a notebook frame ([#144](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/144))
+
+### Documentation
+
+* a README for the new design, with new figures in light and dark ([#141](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/141))
+* README figures in a mix of light and dark ([#142](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/142))
+* README figures spread over three looks and three terminal layouts ([#143](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/143))
+
+## [0.10.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.9.2...v0.10.0) (2026-11-17)
+
+### Features
+
+* the shell redesigned as glass islands; terminal, tabs, storage and launcher mechanics ([#131](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/131))
+* the shell starts without the network; file editor, rename, tree keys, terminal and sign-in fixes ([#133](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/133))
+* terminals are listed by the server, and a closed one stays closed ([#134](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/134))
+* tab mechanics, an offline terminal, and two fixes for processes a hub leaves or adopts ([#135](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/135))
+* a sign-in that survives a hub restart, and a cookie only this server's pages can use ([#136](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/136))
+* a workspace on another machine is a page on the local hub ([#137](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/137))
+
+### Bug Fixes
+
+* a folder's names are listed by letter, not by case ([#138](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/138))
+
+## [0.9.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.9.1...v0.9.2) (2026-11-16)
+
+### Features
+
+* support both HTTP.jl 1.x and 2.x (from Pluto, [#3608](https://github.com/JuliaPluto/Pluto.jl/pull/3608))
+
+### Bug Fixes
+
+* html render improvement (from Pluto, [#3554](https://github.com/JuliaPluto/Pluto.jl/pull/3554))
+* list names from `using` on Julia 1.13 (from Pluto, [#3629](https://github.com/JuliaPluto/Pluto.jl/pull/3629))
+* an update on a node waits for a terminal job, never swaps code under a running hub, and never deletes the clone on an SSH hiccup
+* text typed in a cell is no longer taken back by a reload of our own older save
+
+## [0.9.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.9.0...v0.9.1) (2026-11-16)
+
+### Bug Fixes
+
+* a node runtime that a /tmp cleaner has emptied is staged again, and a hub that dies while starting says so ([#124](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/124))
+
+## [0.9.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.8.1...v0.9.0) (2026-09-21)
+
+### Features
+
+* a hub that never waits on shared storage: node-local runtime, file helpers, and a storage-hang stress test ([#119](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/119))
+
+### Bug Fixes
+
+* the hub only trusts a connection file written by a live process, and a connect goes back to the server it knows first ([#115](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/115))
+* a server's own code and state never wait on a cluster filesystem ([#117](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/117))
+
+## [0.8.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.8.0...v0.8.1) (2026-09-16)
+
+### Bug Fixes
+
+* the node hub and its children write to a node-local depot, never to the shared one ([#111](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/111))
+* keep the bundled depot on the node's depot path and update registries where they live ([#112](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/112))
+* a workspace child never inherits the hub marker, so it parses the package registries ([#113](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/113))
+
+## [0.8.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.7.4...v0.8.0) (2026-09-16)
+
+### Features
+
+* a workspace hub that never runs notebooks — workspaces served at /w/<id>/, relayed to a child server ([#108](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/108))
+* the launcher, terminal and desktop shell move behind the workspace hub ([#109](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/109))
+
+## [0.7.4](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.7.3...v0.7.4) (2026-09-16)
+
+### Bug Fixes
+
+* a notebook's Pkg context is built off the serving thread, with the registries read once ([#106](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/106))
+
 ## [0.7.3](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.7.2...v0.7.3) (2026-09-16)
 
 

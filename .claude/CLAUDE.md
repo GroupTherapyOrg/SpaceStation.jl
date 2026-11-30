@@ -42,13 +42,17 @@ Pluto.jl is a reactive Julia notebook: a Julia web server that executes notebook
 
 ## Releases (manual, via the Release workflow)
 
-Releases are cut by hand: bump `version` in `Project.toml` on `main` (one commit or PR), then run
-`.github/workflows/Release.yml` (Actions → Release → Run workflow, or `gh workflow run Release.yml`).
-It tags that commit, publishes the GitHub release, and comments `@JuliaRegistrator register` on the
+Releases are cut by hand: in one commit or PR on `main`, bump `version` in `Project.toml` **and add
+the version's section at the top of `CHANGELOG.md`**. Then run `.github/workflows/Release.yml`
+(Actions → Release → Run workflow, or `gh workflow run Release.yml`). It tags that commit, publishes
+the GitHub release with that section as its notes, and comments `@JuliaRegistrator register` on the
 release commit; General's AutoMerge registers the version ~15-20 min later. It refuses to run if the
-tag already exists.
-`CHANGELOG.md` is hand-maintained (or left alone); nothing generates it. Commit message style no longer
-drives anything — release-please was removed in 2026-09.
+tag already exists, **and if `CHANGELOG.md` has no section for the version**.
+
+`.github/scripts/changelog-section.sh <version>` prints a section from the commit subjects since the
+last tag (grouped by `feat:` / `fix:` / `perf:` / `docs:`), as a start: read it over and write what
+changed for the person who uses it. The changelog went stale once for eleven releases because nothing
+required it; the workflow's refusal is what keeps it current. release-please was removed in 2026-09.
 
 Release gotchas that still apply:
 - **Squash-merge PRs**, so `main` stays one commit per change.

@@ -1,10 +1,12 @@
 # Releases, on demand.
 #
-# Bump `version` in Project.toml on main, then run this workflow (Actions → Release → Run workflow,
+# Bump `version` in Project.toml on main and add the version's section to CHANGELOG.md
+# (`.github/scripts/changelog-section.sh <version>` writes it), then run this workflow (Actions → Release → Run workflow,
 # or `gh workflow run Release.yml`). It tags that commit, publishes the GitHub release, and asks
 # JuliaRegistrator to register the version in General.
 #
-# Nothing here decides what the version is or writes a changelog; that is done by hand.
+# Nothing here decides what the version is. The release's notes are its section of CHANGELOG.md,
+# and a version that has none is refused.
 
 name: Release
 
@@ -38,6 +40,21 @@ jobs:
                       exit 1
                   fi
 
+            # The notes of a release are its section of CHANGELOG.md, and a version without one is not
+            # released. The notes used to be a link to the file, which nothing kept up: for eleven
+            # releases (0.7.4 to 0.11.0) every one of them pointed at a changelog that ended at 0.7.3.
+            # `.github/scripts/changelog-section.sh <version>` writes the section from the commits.
+            - name: Take the release notes from CHANGELOG.md
+              run: |
+                  v="${{ steps.version.outputs.tag }}"; v="${v#v}"
+                  awk -v v="$v" 'index($0, "## [" v "]") == 1 { on = 1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md > release-notes.md
+                  if ! grep -q '[^[:space:]]' release-notes.md; then
+                      echo "CHANGELOG.md has no section for $v. Add one in the commit that bumps the version:"
+                      echo "    .github/scripts/changelog-section.sh $v"
+                      exit 1
+                  fi
+                  cat release-notes.md
+
             - name: Tag and publish the GitHub release
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -46,7 +63,7 @@ jobs:
                   git push origin "refs/tags/${{ steps.version.outputs.tag }}"
                   gh release create "${{ steps.version.outputs.tag }}" \
                       --title "SpaceStation ${{ steps.version.outputs.tag }}" \
-                      --notes "SpaceStation ${{ steps.version.outputs.tag }}. Changes: https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md" \
+                      --notes-file release-notes.md \
                       --target "${{ steps.version.outputs.sha }}"
 
             # JuliaRegistrator listens for this comment on the release commit; General's AutoMerge
@@ -62,4 +79,4 @@ jobs:
 
                       Release notes:
 
-                      See the changelog for this release (may include breaking changes): https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md
+                      See the changelog for this release (may include breaking changes): https://github.com/${{ github.repository }}/releases/tag/${{ steps.version.outputs.tag }}
