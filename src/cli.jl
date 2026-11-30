@@ -155,7 +155,9 @@ for the command; nothing has for `run("~/project")`).
 """
 function launch_plan(target::Union{Nothing,AbstractString}=nothing; cwd::AbstractString=pwd())
     target === nothing && return (kind=:launcher, path=nothing)
-    t = expanduser(String(target))
+    # (by hand: `expanduser` leaves `~` as it is on Windows)
+    t = String(target)
+    t = t == "~" ? homedir() : (startswith(t, "~/") || startswith(t, "~\\")) ? joinpath(homedir(), t[3:end]) : t
     resolved = isabspath(t) ? t : normpath(joinpath(cwd, t))
     (kind=isdir(resolved) ? :workspace : isfile(resolved) ? :notebook : :missing, path=resolved)
 end

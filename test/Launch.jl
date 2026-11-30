@@ -49,6 +49,8 @@ import Sockets
               (:workspace, folder, 4455, "autorun", false, nothing)
         @test of_command(["nowhere"])[1] == of_run("nowhere")[1] == :missing
         @test S.launch_plan("~"; cwd=dir) == (kind=:workspace, path=homedir())      # a shell does this for the command
+        @test S.launch_plan("~/no-such-$(rand(UInt32))"; cwd=dir).path |> startswith(homedir())   # on every system: `expanduser` does nothing on Windows
+        @test S.launch_plan("~project"; cwd=dir).path == joinpath(dir, "~project")   # a name that starts with ~ is a name
     end
 
     @testset "what the hub process is given says what was asked, whichever way it was asked" begin
