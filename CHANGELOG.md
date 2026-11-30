@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.12.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.11.2...v0.12.0) (2026-11-30)
+
+### Features
+
+* `SpaceStation.run()` is the `spacestation` command, from Julia: one way to start ([#158](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/158))
+  * `SpaceStation.run()` starts the launcher, `SpaceStation.run("~/project")` opens a folder as a workspace, `SpaceStation.run("notebook.jl")` opens one notebook, with `port=`, `on_code_change="autorun"`, `launch_browser=false` and `agents_md=` for the command's flags. Whatever one of the two starts, the other starts too
+  * from a REPL (the only way on Julia 1.10 and 1.11, which have no apps) you now get the same hub the command gives: several folders at once, and a workspace on another machine as a page of your own
+
+### Changed, and may need a change of yours
+
+* `SpaceStation.run(; kwargs...)` with Pluto's keywords was one server in your own process. That is now `SpaceStation.run_server(; kwargs...)`, with every keyword as before. `run` refuses a keyword the command has no flag for (`host=`, `require_secret_for_access=`, …) and names `run_server`, where it could have quietly started something else ([#158](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/158))
+* unchanged: `run(notebook=…)`, `run(hub=…)`, `run(::ServerSession)` and `run!`
+
+### Bug Fixes
+
+* SpaceStation stops with what started it, and leaves nothing running ([#158](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/158))
+  * Ctrl-C could land in a background task of the hub: it stayed up, was killed fifteen seconds later, and left its workspace servers running. The hub now shuts down the ordinary way when the process that started it is interrupted or is gone, however it went (killed, its terminal closed). This was true of the `spacestation` command too
+  * stopping no longer prints "the workspace server did not start" or "A background task failed", and a hub no longer tells you to restart Julia
+
 ## [0.11.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.11.1...v0.11.2) (2026-11-30)
 
 ### Bug Fixes
