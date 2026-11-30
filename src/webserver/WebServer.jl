@@ -304,6 +304,7 @@ function run!(session::ServerSession)
         session.options.server.workspace_folder === nothing || error("a workspace hub (hub=true) has no workspace of its own: it serves workspaces at /w/<id>/, each in a child server. Drop `workspace=` or `hub=true`.")
         session.options.server.notebook === nothing || error("a workspace hub (hub=true) cannot open notebooks itself: drop `notebook=` or `hub=true`.")
         ASSET_CACHE_ALL[] = true
+        Threads.atomic_add!(HOST_PAGE_SERVERS, 1) # this server answers /h/<host>/w/<id>/ (RemoteHosts.jl); taken back when it closes
         keep_node_files_fresh()
         if !PkgCompat.is_hub_process()
             @warn "SpaceStation: this hub was started without SPACESTATION_HUB=1 in its environment, so the package registries were parsed at import — set it in the launcher so the hub never touches the depot."
@@ -366,6 +367,7 @@ function run!(session::ServerSession)
         # Called by `Base.close(::RunningPlutoServer)` before the HTTP server is closed, and by
         # `request_server_shutdown()`: through `shutdown_once` below, never directly.
         @info("\nClosing SpaceStation... Restart Julia for a fresh session. \n\nHave a nice day! 🎈🏝\n\n")
+        session.options.server.hub && Threads.atomic_sub!(HOST_PAGE_SERVERS, 1)
         try
             isfile(registry_file) && rm(registry_file)
         catch
@@ -432,6 +434,13 @@ function run!(session::ServerSession)
                     return
                 end
             end
+        elseif !HTTP.WebSockets.isupgrade(http.message) && split_host_target(http.message.target; base_url=session.options.server.base_url) !== nothing
+            # Only a hub has these addresses. Nothing of this server sends anybody here (a machine it
+            # connects to opens at its own address: RemoteHosts.jl), so this is an old tab or a link
+            # from a hub: it gets a page that says so, and not the router's "Not found!".
+            http.message.body = read(http)
+            _write_response!(http, workspace_gone_response(session; hub=false))
+            return
         end
         let ws = split_workspace_target(http.message.target; base_url=session.options.server.base_url)
             if ws !== nothing

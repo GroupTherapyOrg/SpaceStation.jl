@@ -87,10 +87,13 @@ answer = 123456 + 654321
         # a local workspace beside the remote one, as test/Proxy.jl makes it: a child in this process
         child_session = Pluto.ServerSession(; options=Pluto.Configuration.from_flat_kwargs(;
             workspace_use_distributed=false, launch_browser=false, workspace=local_ws, port_hint=oor_free_port(), on_code_change="autorun"))
+        host_page_servers_before = Pluto.HOST_PAGE_SERVERS[]
         child = Pluto.run!(child_session)
+        @test Pluto.HOST_PAGE_SERVERS[] == host_page_servers_before             # a server of one folder has no /h/<host>/ pages
         hub_session = Pluto.ServerSession(; options=Pluto.Configuration.from_flat_kwargs(;
             workspace_use_distributed=false, launch_browser=false, hub=true, port_hint=oor_free_port()))
         hub = Pluto.run!(hub_session)   # reads the seam: fake-node is in the table, whether or not it is up yet
+        @test Pluto.HOST_PAGE_SERVERS[] == host_page_servers_before + 1         # a hub has
         H = hub_session.options.server.port
         hub_secret = hub_session.secret
         local_wid = Pluto.workspace_id(local_ws)
@@ -165,6 +168,45 @@ answer = 123456 + 654321
                 @test field(body(hget(signed("$base/api/v1/config"))), "content_base") == oor_content   # one per workspace, stable
                 @test hget(signed("/h/fake-node/w/$("f"^16)/api/v1/workspace")).status == 404            # relayed: the remote does not know it
                 @test hget(signed("/h/nobody/w/$wid/api/v1/workspace")).status == 404                    # a lookup, nothing is connected
+            end
+
+            # An old tab, a bookmark, a hub that was restarted and has not reconnected yet: a person
+            # gets a page that says what is the matter and where to go, and the shell's own requests
+            # keep their JSON. (It was the JSON for both, shown to the person as a line of text.)
+            @testset "an address that leads nowhere is a page for a person, and JSON for the shell" begin
+                r = hget(signed("/h/nobody/w/$wid/"))
+                @test r.status == 404 && occursin("text/html", HTTP.header(r, "Content-Type"))
+                @test occursin("nobody is not connected", body(r)) && occursin("the launcher</a>", body(r))
+                r = hget(signed("/w/$("f"^16)/"))
+                @test r.status == 404 && occursin("text/html", HTTP.header(r, "Content-Type")) && occursin("This workspace is not open", body(r))
+                r = hget(signed("/h/nobody/w/$wid/api/v1/workspace"))
+                @test r.status == 404 && occursin("host_unknown", body(r))
+                r = hget(signed("/w/$("f"^16)/api/v1/workspace"))
+                @test r.status == 404 && occursin("workspace_unknown", body(r))
+                @test hget(hub_url("/h/nobody/w/$wid/")).status == 403                    # the sign-in comes first, as everywhere
+            end
+
+            # A server that is no hub (`SpaceStation.run()` from the REPL) has the launcher and connects
+            # to machines, and has no `/h/<host>/w/<id>/` to show them at. It put the machine in the
+            # table all the same, so every workspace on another machine was a link to "Not found!".
+            @testset "a server that is no hub does not send anybody to /h/<host>/, and says so there" begin
+                leaf_url(path) = "http://127.0.0.1:$(child_session.options.server.port)$(path)$(occursin('?', path) ? "&" : "?")secret=$(child_session.secret)"
+                r = hget(leaf_url("/h/fake-node/w/$wid/"))
+                @test r.status == 404 && occursin("text/html", HTTP.header(r, "Content-Type"))
+                @test body(r) != "Not found!" && occursin("not shown at this address", body(r)) && occursin("the launcher</a>", body(r))
+                # with no hub in the process, a connect that is done leaves the machine out of the table:
+                # the launcher then opens it at its own address, which that server can show
+                hubs = Pluto.HOST_PAGE_SERVERS[]
+                Threads.atomic_sub!(Pluto.HOST_PAGE_SERVERS, hubs)
+                try
+                    @test !Pluto.serves_host_pages()
+                    @test !Pluto.host_connected!("seen-from-a-leaf", remote_port, remote_secret)
+                    @test Pluto.remote_host("seen-from-a-leaf") === nothing
+                finally
+                    Threads.atomic_add!(Pluto.HOST_PAGE_SERVERS, hubs)
+                end
+                @test Pluto.host_connected!("seen-from-a-hub", remote_port, remote_secret)   # the same machine, from a hub
+                Pluto.unregister_remote_host!("seen-from-a-hub")
             end
 
             @testset "files of the remote workspace: list, read, write, new, rename, delete" begin
@@ -392,6 +434,7 @@ answer = 123456 + 654321
             Pluto.unregister_remote_host!("fake-node")
             try close(child) catch end
             try close(hub) catch end
+            @test Pluto.HOST_PAGE_SERVERS[] == host_page_servers_before          # and a hub that closed has no pages any more
             timedwait(() -> process_exited(remote_proc), 15.0)
             process_exited(remote_proc) || kill(remote_proc, Base.SIGKILL)
         end

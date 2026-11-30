@@ -104,6 +104,16 @@ remote_hosts() = lock(() -> sort!(collect(values(REMOTE_HOSTS)); by=h -> h.name)
 "`SPACESTATION_ONE_ADDRESS=0`: a connected machine is not put in the table, and opens at its own address as before."
 one_address_enabled() = get(ENV, "SPACESTATION_ONE_ADDRESS", "1") != "0"
 
+# The servers of this process that answer `/h/<host>/w/<id>/`: hubs (WebServer.jl counts them in and
+# out). A server started for one folder or notebook (`SpaceStation.run()` from the REPL, the way to
+# run on a Julia without apps) has the launcher and connects to machines too, and has no such
+# address. It put a connected machine in the table all the same, so its launcher sent people to
+# `/h/<host>/w/<id>/`, where that server answers "Not found!": every workspace of another machine,
+# from the first one a hub was started for. There the machine stays out of the table and opens at its
+# own address, as it does with one address turned off.
+const HOST_PAGE_SERVERS = Threads.Atomic{Int}(0)
+serves_host_pages() = HOST_PAGE_SERVERS[] > 0
+
 "Is the server answering on this loopback port, with this secret, a hub? (Only a hub has workspaces at `/w/<id>/` to relay to; a server of one folder does not.)"
 function _is_hub_at(port::Integer, secret::AbstractString)::Bool
     try
@@ -115,9 +125,9 @@ function _is_hub_at(port::Integer, secret::AbstractString)::Bool
     end
 end
 
-"A connect to `name` is done: its hub answers on loopback `port`. Put it in the table, if it is a hub and one address is on."
+"A connect to `name` is done: its hub answers on loopback `port`. Put it in the table, if it is a hub, this server shows such pages, and one address is on."
 function host_connected!(name::AbstractString, port::Integer, secret::AbstractString)::Bool
-    (one_address_enabled() && valid_host_name(name) && _is_hub_at(port, secret)) || return false
+    (serves_host_pages() && one_address_enabled() && valid_host_name(name) && _is_hub_at(port, secret)) || return false
     register_remote_host!(name; port, secret)
     true
 end
@@ -251,6 +261,28 @@ end
 const _HUB_PATHS_FOR_REMOTE = Set{String}(["", "/", "/land", "/ping", "/auth-check", "/favicon.ico", "/api/v1/config", "/api/v1/ssh_hosts", "/api/v1/browse", "/api/v1/hosts", "/api/v1/sign-in-code"])
 hub_serves_for_remote(path::AbstractString) =
     path ∈ _HUB_PATHS_FOR_REMOTE || any(p -> startswith(path, p), _HUB_NATIVE_PREFIXES) || splitext(path)[2] ∈ _ASSET_EXTENSIONS
+
+"The path of a request is one a person's browser asks for to show a page (and not one the shell fetches)."
+asks_for_a_page(path::AbstractString) = path in ("/", "/land", "/edit")
+
+"""
+The page for an address under `/w/<id>/` or `/h/<host>/w/<id>/` that leads nowhere on this server. A
+person who follows an old tab or a bookmark gets words and a way on, where there was a line of JSON
+(a hub) or "Not found!" (a server that is no hub).
+"""
+function workspace_gone_response(session::ServerSession; host::Union{Nothing,AbstractString}=nothing, hub::Bool=true)
+    launcher = """<a href="$(htmlesc(session.options.server.base_url))">the launcher</a>"""
+    if !hub
+        error_response(404, "Another machine's workspace is not shown at this address",
+            "This server was started for one folder or notebook, and it opens another machine at that machine's own address. Open it from $(launcher), under <em>Remote hosts</em>.")
+    elseif host === nothing
+        error_response(404, "This workspace is not open",
+            "No workspace with this address is open on this server: it was shut down, or SpaceStation was restarted. Open its folder again from $(launcher).")
+    else
+        error_response(404, "$(htmlesc(host)) is not connected",
+            "This workspace is on another machine, and this server has no connection to it right now. If SpaceStation was just restarted it may be reconnecting: reload this page in a moment, or connect to <b>$(htmlesc(host))</b> from $(launcher).")
+    end
+end
 
 """
 A response relayed from another machine and served on this hub's own origin is data for the shell's

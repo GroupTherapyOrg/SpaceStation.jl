@@ -364,6 +364,8 @@ function handle_workspace_request(http::HTTP.Stream, session::ServerSession, app
     s = remote === nothing ? resolve_workspace(wid) : resolve_remote_workspace(remote, wid)
     if s === nothing
         is_upgrade || (request.body = read(http))
+        # a person looking at the address gets a page; the shell's own requests get the JSON below
+        !is_upgrade && request.method == "GET" && asks_for_a_page(path) && return _write_response!(http, workspace_gone_response(session; host=remote))
         remote === nothing || return _write_response!(http, _json_response(404, """{"host_unknown": true, "detail": "no connected host with this name has a workspace with this id"}"""))
         return _write_response!(http, _json_response(404, """{"workspace_unknown": true, "detail": "no workspace with this id is open on this server"}"""))
     end
