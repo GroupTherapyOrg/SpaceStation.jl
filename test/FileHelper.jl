@@ -9,6 +9,7 @@ import SpaceStation as Pluto
     write(joinpath(ws, "a.jl"), "x = 1\n"); mkdir(joinpath(ws, "sub"))
     withenv("XDG_STATE_HOME" => state, "SPACESTATION_STATE_HOME" => nothing, "SPACESTATION_FILE_HELPER" => "1") do
         Pluto.FILE_HELPER_COUNT[] = 2
+        Pluto.FILE_HELPER_START_WAIT[] = 240.0 # a helper's start on a loaded CI machine
         session = Pluto.ServerSession(; options=Pluto.Configuration.from_flat_kwargs(;
             workspace_use_distributed=false, launch_browser=false, hub=true, port_hint=2465,
             require_secret_for_access=false, require_secret_for_open_links=false))
@@ -18,8 +19,16 @@ import SpaceStation as Pluto
         get(url; kw...) = HTTP.get(url; retry=false, status_exception=false, cookies=false, connect_timeout=5, readtimeout=30, kw...)
         try
             @test Pluto.file_helpers_active()                                           # decided at start, before any helper is up
-            early = get("$base/api/v1/browse?path=$(HTTP.escapeuri(ws))")
-            @test early.status in (200, 504)                                             # never served by the hub itself
+            # The page a hub opens asks for the folders before a helper is up. That request waits for
+            # the helper: answered 504 "still starting", the launcher said the folders of a healthy
+            # machine could not be read, until the page was loaded again.
+            @test lock(() -> isempty(Pluto.FILE_HELPERS), Pluto.FILE_HELPERS_LOCK)       # none is up yet: each is a Julia start
+            Pluto.FILE_HELPER_DEADLINE[] = 120 # this is about the wait for the start, not about how fast a helper's first answer is on a loaded machine
+            early = get("$base/api/v1/browse?path=$(HTTP.escapeuri(ws))"; readtimeout=400)
+            Pluto.FILE_HELPER_DEADLINE[] = 3
+            early.status == 200 || @info "the early request" early.status String(early.body)
+            @test early.status == 200 && occursin("\"sub\"", String(early.body))          # and never served by the hub itself
+            @test !lock(() -> isempty(Pluto.FILE_HELPERS), Pluto.FILE_HELPERS_LOCK)
             @test timedwait(() -> lock(() -> length(Pluto.FILE_HELPERS), Pluto.FILE_HELPERS_LOCK) == 2, 240) == :ok
             helpers = lock(() -> copy(Pluto.FILE_HELPERS), Pluto.FILE_HELPERS_LOCK)
             @test all(h -> !process_exited(h.proc), helpers)
@@ -120,7 +129,7 @@ import SpaceStation as Pluto
             none = get("$base/api/v1/browse?path=$(HTTP.escapeuri(ws))")
             @test none.status == 504 && occursin("filesystem_busy", String(none.body))
         finally
-            Pluto.FILE_HELPER_RESPAWN_PAUSE[] = 10.0
+            Pluto.FILE_HELPER_RESPAWN_PAUSE[] = 10.0; Pluto.FILE_HELPER_START_WAIT[] = 15.0
             procs = [h.proc for h in lock(() -> copy(Pluto.FILE_HELPERS), Pluto.FILE_HELPERS_LOCK)]
             close(server)
             @test timedwait(() -> all(process_exited, procs), 30) == :ok               # they go with their hub

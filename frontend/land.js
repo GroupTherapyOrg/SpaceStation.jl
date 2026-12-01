@@ -869,6 +869,7 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
 
     const browsed_path = useRef(/** @type {String?} */ (null))
     const browsed_host = useRef(/** @type {String?} */ (null))
+    const has_listing = useRef(false)
     // `host`: whose folders. Left out, it is the machine being browsed already (null: this one).
     const browse = useCallback(async (path, { quiet = false, host = browsed_host.current } = {}) => {
         const previous = [browsed_path.current, browsed_host.current]
@@ -878,7 +879,10 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
             const query = [path == null ? null : `path=${encodeURIComponent(path)}`, host == null ? null : `host=${encodeURIComponent(host)}`].filter((x) => x != null).join("&")
             set_listing(await get_json(`./api/v1/browse${query === "" ? "" : `?${query}`}`))
             set_browse_host(host)
-            if (!quiet) set_error(null)
+            // a read in the background that is the first to succeed takes back "could not be read":
+            // it was said about a page with no folders on it, and here they are
+            if (!quiet || !has_listing.current) set_error(null)
+            has_listing.current = true
             return true
         } catch (e) {
             // stay where we were: the periodic refresh re-reads `browsed_path`, and a mistyped path
@@ -888,8 +892,22 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
         }
     }, [])
 
+    // The first read is the one that can come too early or hit a hiccup, and it is the one this
+    // page has nothing to show without: ask a few times before saying the folders cannot be read.
     useEffect(() => {
-        browse(null)
+        let alive = true
+        const first_read = async () => {
+            const tries = 4
+            for (let n = 1; alive && n <= tries; n++) {
+                if (await browse(null, { quiet: n < tries })) return
+                if (has_listing.current || browsed_path.current != null) return // the person went somewhere meanwhile
+                await new Promise((r) => setTimeout(r, 1000))
+            }
+        }
+        void first_read()
+        return () => {
+            alive = false
+        }
     }, [])
 
     const [refreshing, set_refreshing] = useState(false)
