@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.1...v0.12.2) (2026-12-01)
+
+### Features
+
+* a notebook whose outputs are heavy says so ([#163](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/163))
+  * every cell's output is sent to the page before it shows the first cell. A notebook whose figure cells each embedded a 10 MB image came to 290 MB, stayed on "Loading cells..." for good, and nothing said why
+  * the page now says under "Loading cells..." how much it is downloading, from 20 MB, and what to do if it never loads
+  * `station status` marks an output over 1 MB with its size and, from 20 MB in total, says how much there is, in how many cells, and which cell is the largest. `station run` and `restart` say the same on a `NOTE:` line before their `RESULT:` line
+  * the answers of `station status --json` and `run --json` carry `output_bytes`, for each cell and for the notebook
+  * `station guide run` tells an agent to keep outputs light: a small preview in the cell, the full figure in a file
+
 ## [0.12.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.0...v0.12.1) (2026-12-01)
 
 ### Bug Fixes
