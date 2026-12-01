@@ -266,6 +266,7 @@ const default_ws_address = () => ws_address_from_base(window.location.href)
  *      dismiss_update_notification: boolean,
  *  },
  *  notebook_exists: boolean,
+ *  notebook_output_bytes: number,
  *  message_log: import("./Stack.js").Stack<any>,
  * }}
  */
@@ -311,6 +312,7 @@ export const create_pluto_connection = async ({
             dismiss_update_notification: false,
         },
         notebook_exists: true,
+        notebook_output_bytes: 0,
         // kill: null,
         message_log,
     } // same
@@ -421,6 +423,8 @@ export const create_pluto_connection = async ({
             client.session_options = u.message.session_options
             client.version_info = u.message.version_info
             client.notebook_exists = u.message.notebook_exists
+            // what the notebook's state will weigh: said by the server before the page asks for it
+            client.notebook_output_bytes = Number(u.message.notebook_output_bytes ?? 0)
 
             console.log("Client object: ", client)
 

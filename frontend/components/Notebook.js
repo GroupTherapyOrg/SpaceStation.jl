@@ -6,6 +6,11 @@ import { Cell } from "./Cell.js"
 import { nbpkg_fingerprint } from "./PkgStatusMark.js"
 import { get_settings } from "./Settings.js"
 
+// Outputs that add up to this much are worth a word while they load (the server's HEAVY_NOTEBOOK_BYTES):
+// every one of them is downloaded before the first cell shows.
+const HEAVY_NOTEBOOK_BYTES = 20_000_000
+const megabytes = (bytes) => `${Math.round(bytes / 1_000_000)} MB`
+
 /** Like `useMemo`, but explain to the console what invalidated the memo. */
 export const useMemoDebug = (fn, args) => {
     const last_values = useRef(args)
@@ -145,6 +150,7 @@ export const Notebook = ({
     process_waiting_for_permission,
     sanitize_html = true,
     inspecting_hidden_code,
+    output_bytes_to_load = 0,
 }) => {
     let pluto_actions = useContext(PlutoActionsContext)
 
@@ -250,6 +256,9 @@ export const Notebook = ({
                         margin-bottom: ${Math.max(0, (notebook.cell_order.length - render_cell_outputs_minimum) * 10)}rem;"
                       >
                           ${t("t_loading_cells")}
+                          ${output_bytes_to_load >= HEAVY_NOTEBOOK_BYTES
+                              ? html`<p class="loading-cells-heavy">${t("t_loading_cells_heavy", { size: megabytes(output_bytes_to_load) })}</p>`
+                              : null}
                       </div>`
                     : null
             }

@@ -405,6 +405,11 @@ const AGENT_GUIDE = Dict{String,String}(
       DISABLED-UPSTREAM one that depends on such a cell. Neither runs, and neither is stale: that
       is the notebook as they want it, not something to repair. Do not switch a cell on unasked.
     - Outputs are also kept in `<notebook.jl>.pluto-cache.toml`, readable without a server.
+    - Keep outputs light. Every cell's output is sent to the person's browser before it shows the
+      first cell, so thirty figure cells that each show a 10 MB image make a notebook that never
+      opens. Show a small preview in the cell (under about 1 MB) and save the full figure to a
+      file. `status` marks an output over 1 MB with its size, and `status` and `run` say so when
+      the outputs add up to more than 20 MB.
 
     You and the person can work at once. Runs of one notebook wait for each other, so nothing runs
     twice. Changing a cell while it runs is safe: the change stays stale and is applied by the next

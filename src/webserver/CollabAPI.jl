@@ -526,15 +526,32 @@ function _api_cell_pairs(cell::Cell)::Vector{Pair}
         "runtime_ns" => cell.runtime === nothing ? nothing : Int64(min(cell.runtime, typemax(Int64) % UInt64)),
         "mime" => string(cell.output.mime),
         "output_text" => _text_representation(cell),
+        "output_bytes" => output_bytes(cell),
         "execution_key" => string(cell.execution_key_produced, base=16),
     ]
+end
+
+"""
+What to say about the weight of a notebook's outputs, or `""` when there is nothing to say. Every
+output is sent to a page before it shows the first cell: a notebook whose outputs came to 290 MB
+never opened, and nothing said why. Said to the one who can do something about it, with the cells
+to look at.
+"""
+function _api_heavy_outputs_note(notebook::Notebook)::String
+    total = output_bytes(notebook.cells)
+    total < HEAVY_NOTEBOOK_BYTES && return ""
+    heavy = sort!([(output_bytes(c), c) for c in notebook.cells if output_bytes(c) >= HEAVY_OUTPUT_BYTES]; by=first, rev=true)
+    named = isempty(heavy) ? "" : " ($(length(heavy)) $(length(heavy) == 1 ? "cell" : "cells") over 1 MB, the largest $(heavy[1][2].cell_id) at $(human_bytes(heavy[1][1])))"
+    "outputs: $(human_bytes(total))$(named). A browser downloads all of it before it shows a cell, so the notebook opens slowly, and past a few hundred MB not at all: show a small preview in the cell and keep the full figure in a file (`station guide run`)."
 end
 
 function _api_cell_text_line(notebook::Notebook, i::Integer, cell::Cell)::String
     flag_str = _api_cell_state(cell)
     first_line = first(split(cell.code, '\n'; limit=2))
     out_first = first(split(_text_representation(cell), '\n'; limit=2))
-    "[$i] $(cell.cell_id) $flag_str\n    code: $first_line\n    output: $out_first"
+    bytes = output_bytes(cell)
+    weight = bytes >= HEAVY_OUTPUT_BYTES ? " [$(human_bytes(bytes))]" : ""
+    "[$i] $(cell.cell_id) $flag_str\n    code: $first_line\n    output: $out_first$weight"
 end
 
 function _api_notebook_text(notebook::Notebook, session::ServerSession)::String
@@ -548,6 +565,8 @@ function _api_notebook_text(notebook::Notebook, session::ServerSession)::String
     mode: $(is_lazy(session) ? "lazy" : "autorun")
     cells: $(length(notebook.cells)) ($(n_stale) stale, $(n_cold) cold$(n_off == 0 ? "" : ", $(n_off) disabled"))
     """
+    heavy = _api_heavy_outputs_note(notebook)
+    isempty(heavy) || (header *= heavy * "\n")
     body = join((_api_cell_text_line(notebook, i, c) for (i, c) in enumerate(notebook.cells)), "\n")
     header * "\n" * body * "\n"
 end
@@ -558,6 +577,7 @@ function _api_notebook_json(notebook::Notebook, session::ServerSession)::String
         "path" => notebook.path,
         "process_status" => notebook.process_status,
         "mode" => is_lazy(session) ? "lazy" : "autorun",
+        "output_bytes" => output_bytes(notebook.cells),
         "cells" => [_api_cell_pairs(c) for c in notebook.cells],
     ])
 end
@@ -876,6 +896,8 @@ function register_collab_api!(router, session::ServerSession)
                 push!(lines, _api_cell_text_line(notebook, i, c) * requested)
             end
             off_note = n_off == 0 ? "" : "; $(n_off) disabled, not run: a cell runs again once `disabled = true` is taken off it, or off the cell it depends on"
+            heavy = _api_heavy_outputs_note(notebook)
+            isempty(heavy) || push!(lines, "NOTE: " * heavy)
             push!(lines, (n_errored == 0 ? "RESULT: ok ($(n_ran) cells ran)" : "RESULT: errored ($(n_errored) of $(n_ran) cells errored)") * off_note)
             HTTP.Response(200, headers, join(lines, "\n") * "\n")
         else
@@ -884,6 +906,7 @@ function register_collab_api!(router, session::ServerSession)
                 "cells_ran" => n_ran,
                 "cells_errored" => n_errored,
                 "cells_disabled" => n_off,
+                "output_bytes" => output_bytes(notebook.cells),
                 "cells" => [vcat(_api_cell_pairs(c), Pair["pulled_in" => cell_id(c) ∉ requested_ids]) for c in cells],
             ])
             HTTP.Response(200, headers, body * "\n")
@@ -1257,6 +1280,8 @@ function register_collab_api!(router, session::ServerSession)
         if fmt_text
             lines = [_api_cell_text_line(notebook, i, c) for (i, c) in enumerate(notebook.cells)]
             off_note = n_off == 0 ? "" : "; $(n_off) disabled, not run"
+            heavy = _api_heavy_outputs_note(notebook)
+            isempty(heavy) || push!(lines, "NOTE: " * heavy)
             push!(lines, (n_errored == 0 ? "RESULT: restarted, $(n_ran) cells ran ok" : "RESULT: restarted, $(n_errored) of $(n_ran) cells errored") * off_note)
             HTTP.Response(200, headers, join(lines, "\n") * "\n")
         else
