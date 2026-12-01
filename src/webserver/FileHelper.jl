@@ -38,6 +38,8 @@ const FILE_HELPER_DEADLINE = Ref(3)
 const FILE_HELPER_WRITE_DEADLINE = Ref(30)
 "Seconds between two starts of a replacement helper."
 const FILE_HELPER_RESPAWN_PAUSE = Ref(10.0)
+"Seconds a request waits for a helper that is being started, when there is none yet."
+const FILE_HELPER_START_WAIT = Ref(15.0)
 
 mutable struct FileHelper
     proc::Union{Base.Process,Nothing}
@@ -141,7 +143,8 @@ end
 
 """
 Hub startup: from here on this process forwards file requests and never runs them. The helpers come
-up in the background (each is a Julia start); until the first one answers, file requests get 504.
+up in the background (each is a Julia start); a file request that arrives before the first one is up
+waits for it (`_wait_for_a_starting_helper`).
 """
 function start_file_helpers!(; count::Integer=FILE_HELPER_COUNT[], wait::Bool=false)
     (file_helpers_enabled() && !is_file_helper_process()) || return nothing
@@ -156,7 +159,10 @@ function start_file_helpers!(; count::Integer=FILE_HELPER_COUNT[], wait::Bool=fa
         h === nothing || _admit_helper!(h)
         h
     end for _ in 1:count]
-    @async (foreach(t -> try wait(t) catch end, tasks); _helper_spawning[] = false)
+    # `Base.wait`: this function has a keyword named `wait`. Called as `wait(t)` this line threw, was
+    # caught, and declared the starts over in the moment they began: a request in the first seconds
+    # then saw "no helper, and none starting", and a start slower than the pause got a third helper.
+    @async (foreach(t -> try Base.wait(t) catch end, tasks); _helper_spawning[] = false)
     watcher = @async begin
         all(isnothing, fetch.(tasks)) && @warn "SpaceStation: no file helper came up; the workspace's files cannot be listed or edited from this hub until one does"
     end
@@ -281,9 +287,26 @@ const _FILESYSTEM_BUSY = "the filesystem that holds these files is not answering
 const _HELPER_BUSY = "the file helpers of this hub are waiting on another filesystem that is not answering; files here will be served again when one of them is free"
 const _HELPERS_STARTING = "this hub's file helpers are still starting"
 
+"""
+A hub answers before its helpers are up: they are a Julia start each, a second or two on a laptop.
+The page a hub opens in the browser asks for the folders in that very moment, and "still starting"
+is not "the filesystem is not answering": refused with a 504, the launcher said "the folders on this
+machine could not be read" on a machine where nothing was wrong, until the page was loaded again.
+So a request that finds no helper while one is being started waits for it. It holds a task, as all
+of a relay does. No helper and none on its way (they all exited and the pause between starts is not
+over, or a start failed) is still answered at once.
+"""
+function _wait_for_a_starting_helper()
+    no_helper() = lock(() -> isempty(FILE_HELPERS), FILE_HELPERS_LOCK)
+    (no_helper() && _helper_spawning[]) || return
+    timedwait(() -> !no_helper() || !_helper_spawning[] || !FILE_HELPER_MODE[], Float64(FILE_HELPER_START_WAIT[]); pollint=0.05)
+    nothing
+end
+
 "Forward a file request to a helper and relay the answer. Holds a task, never a thread."
 function relay_to_file_helper(request::HTTP.Request)::HTTP.Response
     _replace_exited_helpers!()
+    _wait_for_a_starting_helper()
     path = _request_path(request)
     key = filesystem_key(path)
     _still_hung(key) && return _busy(_FILESYSTEM_BUSY)
