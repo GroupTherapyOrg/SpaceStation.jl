@@ -330,6 +330,7 @@ export const url_logo_small = get_included_external_source("pluto-logo-small")?.
  * refresh_target: ?string,
  * connected: boolean,
  * initializing: boolean,
+ * output_bytes_to_load: number,
  * moving_file: boolean,
  * scroller: {
  * up: boolean,
@@ -381,6 +382,7 @@ export class Editor extends Component {
             refresh_target: null,
             connected: false,
             initializing: true,
+            output_bytes_to_load: 0,
 
             moving_file: false,
             scroller: {
@@ -969,6 +971,9 @@ all patches: ${JSON.stringify(patches, null, 1)}
                 console.error("Notebook does not exist. Not connecting.")
                 return
             }
+            // The whole notebook comes as one message, and nothing of it is seen until it is all
+            // here: say how much is coming, so that "Loading cells..." for minutes has a reason.
+            this.setState({ output_bytes_to_load: client.notebook_output_bytes ?? 0 })
             console.debug("Sending update_notebook request...")
             await this.client.send("update_notebook", { updates: [] }, { notebook_id: this.state.notebook.notebook_id }, false)
             console.debug("Received update_notebook request")
@@ -1849,6 +1854,7 @@ ${t("t_key_autosave_description")}`
                             last_created_cell=${this.state.last_created_cell}
                             selected_cells=${this.state.selected_cells}
                             is_initializing=${this.state.initializing}
+                            output_bytes_to_load=${this.state.output_bytes_to_load}
                             inspecting_hidden_code=${status.inspecting_hidden_code}
                             is_process_ready=${this.is_process_ready()}
                             process_waiting_for_permission=${status.process_waiting_for_permission}

@@ -194,6 +194,7 @@
     "t_footer_button_FAQ": "{{icon}} FAQ",
 
     "t_loading_cells": "Loading cells...",
+    "t_loading_cells_heavy": "The outputs of this notebook are {{size}}. All of it is downloaded before the first cell shows, so this can take a while. If it never loads, the outputs are too large for a browser: the cells with the largest figures need to show something smaller.",
     "t_reading_hidden_code": "👀 Reading hidden code",
     "t_enable_and_run_cell": "Enable and run the cell",
     "t_disable_this_cell_and_all_cells_that_depend_on_it": "Disable this cell, and all cells that depend on it",

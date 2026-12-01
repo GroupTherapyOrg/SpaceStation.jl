@@ -1639,6 +1639,12 @@ pluto-output:not(.rich_output) > div > pre {
     filter: grayscale(1);
 }
 
+/* under "Loading cells...", when the outputs of the notebook are heavy: how much is being downloaded */
+pluto-notebook p.loading-cells-heavy {
+    margin: 0.4rem 0 0.2rem;
+    font-size: 0.9em;
+}
+
 @keyframes fadeintext {
     from {
         color: transparent;

@@ -416,6 +416,9 @@ end
 responses[:connect] = function response_connect(🙋::ClientRequest)
     putclientupdates!(🙋.session, 🙋.initiator, UpdateMessage(:👋, Dict(
         :notebook_exists => (🙋.notebook !== nothing),
+        # what the page is about to download, said before it asks: the state comes as one message,
+        # and a browser shows nothing of a message until all of it is there
+        :notebook_output_bytes => (🙋.notebook === nothing ? 0 : output_bytes(🙋.notebook.cells)),
         :session_options => 🙋.session.options,
         :version_info => Dict(
             :pluto => PLUTO_VERSION_STR,

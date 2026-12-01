@@ -31,6 +31,32 @@ Base.@kwdef struct CellOutput
     has_pluto_hook_features::Bool=false
 end
 
+# How heavy a notebook is to open. A page is sent every cell's output before it shows the first
+# cell, in one message. A notebook whose figure cells each embedded a 10 MB image came to 290 MB,
+# and its page stayed on "Loading cells…" with nothing said about why. So the size is known, cheaply
+# (no serialisation: the lengths of what is there), and said: to the page before the download
+# starts, and to an agent in `station status` and after `station run`.
+"An output this large is named: one of them is felt every time the notebook is opened."
+const HEAVY_OUTPUT_BYTES = 1_000_000
+"Outputs that add up to this much are said to be heavy: the page downloads them all before it shows a cell."
+const HEAVY_NOTEBOOK_BYTES = 20_000_000
+
+_shown_bytes(::Nothing) = 0
+_shown_bytes(x::Union{AbstractString,Symbol}) = sizeof(x)
+_shown_bytes(x::AbstractArray{<:Number}) = sizeof(x)
+_shown_bytes(x::Union{AbstractArray,Tuple}) = sum(_shown_bytes, x; init=0)
+_shown_bytes(x::AbstractDict) = sum(_shown_bytes(k) + _shown_bytes(v) for (k, v) in x; init=0)
+_shown_bytes(x::Pair) = _shown_bytes(x.first) + _shown_bytes(x.second)
+_shown_bytes(x) = 8
+
+"As a person reads a size: `850 KB`, `12.9 MB`, `292 MB`."
+function human_bytes(n::Integer)::String
+    n < 1_000 && return "$(n) B"
+    n < 999_500 && return "$(round(Int, n / 1_000)) KB"
+    mb = n / 1_000_000
+    mb < 99.95 ? "$(round(mb; digits=1)) MB" : "$(round(Int, mb)) MB"
+end
+
 struct CellDependencies{T} # T == Cell, but this has to be parametric to avoid a circular dependency of the structs
     downstream_cells_map::Dict{Symbol,Vector{T}}
     upstream_cells_map::Dict{Symbol,Vector{T}}
@@ -84,6 +110,11 @@ Cell(cell_id, code) = Cell(; cell_id, code)
 Cell(code) = Cell(uuid1(), code)
 
 cell_id(cell::Cell) = cell.cell_id
+
+"The bytes of a cell's output that a page is sent, near enough: what it shows, and what it published."
+output_bytes(cell::Cell)::Int = _shown_bytes(cell.output.body) + _shown_bytes(cell.published_objects)
+"The same for a set of cells: what opening them costs a page."
+output_bytes(cells)::Int = sum(output_bytes, cells; init=0)
 
 function Base.convert(::Type{Cell}, cell::Dict)
 	Cell(
