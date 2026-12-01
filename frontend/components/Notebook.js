@@ -137,6 +137,7 @@ const render_cell_outputs_minimum = 20
  *  process_waiting_for_permission: boolean,
  *  sanitize_html: boolean,
  *  inspecting_hidden_code: boolean,
+ *  output_bytes_to_load?: number,
  * }} props
  * */
 export const Notebook = ({
