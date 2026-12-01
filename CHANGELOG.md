@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.0...v0.12.1) (2026-12-01)
+
+### Bug Fixes
+
+* the launcher no longer says "The folders on this machine could not be read" right after SpaceStation starts ([#161](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/161))
+  * SpaceStation answered a second or two before the part of it that reads your folders was up, and the page it opens asked in exactly that moment. The folders were missing until you loaded the page again. Such a request now waits for the start, here and for the folders of another machine
+  * the launcher asks a few times before it says folders cannot be read, and when a later read succeeds the message goes away by itself
+  * a hub lost track of its own file helpers while they started, and could start one too many on a slow machine
+
 ## [0.12.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.11.2...v0.12.0) (2026-11-30)
 
 ### Features
