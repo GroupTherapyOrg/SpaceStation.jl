@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.3](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.2...v0.12.3) (2026-12-01)
+
+### Features
+
+* a notebook with heavy figures opens at once: a heavy image is sent to the page as an address, and loaded by the browser when it comes near the screen ([#165](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/165))
+  * every cell's output used to be sent to the page before it showed the first cell, in one message. A notebook whose figures added up to 290 MB crashed the browser tab. Measured with 29 figures of 10 MB each: the notebook is on screen after 1.7 s, where the tab crashed after 19 s, and the page uses 36 MB of memory
+  * this goes for an image output of 1 MB or more, and for a heavy image embedded in an HTML output, which is what PlutoUI's `LocalResource` writes. The image is fetched when you scroll near it, and a PNG has its place kept free until then, so the page does not jump
+  * nothing else about a notebook changes: an output that runs a script or holds a `@bind` widget is sent whole as before, and exported HTML and the saved outputs still hold every image
+  * `SPACESTATION_DEFER_HEAVY_OUTPUTS=0` in the environment of the server turns it off
+
 ## [0.12.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.1...v0.12.2) (2026-12-01)
 
 ### Features
