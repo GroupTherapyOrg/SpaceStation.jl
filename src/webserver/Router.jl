@@ -138,6 +138,7 @@ function http_router_for(session::ServerSession)
 
     # the collab API: lets external tools (coding agents, scripts) read notebook state and run cells over plain HTTP
     register_collab_api!(router, session)
+    register_deferred_output_route!(router, session)
     register_collab_remote!(router, session)
     register_collab_local!(router, session)
     register_remote_hosts!(router, session)
