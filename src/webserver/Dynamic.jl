@@ -97,7 +97,10 @@ Firebasey.use_triple_equals_for_arrays[] = true
 # - cell_dependencies > * > downstream_cells_map > * > 
 # - cell_dependencies > * > upstream_cells_map > * > 
 
-function notebook_to_js(notebook::Notebook; on_code_change::String=Configuration.ON_CODE_CHANGE_DEFAULT)
+# `for_page`: the state as a live page is sent it, with heavy outputs left for the page to fetch
+# (DeferredOutput.jl). Everything else that asks (an export, a state file) gets every output whole.
+function notebook_to_js(notebook::Notebook; on_code_change::String=Configuration.ON_CODE_CHANGE_DEFAULT, for_page::Bool=false)
+    defer = for_page && defers_heavy_outputs()
     Dict{String,Any}(
         "pluto_version" => PLUTO_VERSION_STR,
         "julia_version" => JULIA_VERSION_STR,
@@ -121,7 +124,7 @@ function notebook_to_js(notebook::Notebook; on_code_change::String=Configuration
             id => Dict{String,Any}(
                 "cell_id" => cell.cell_id,
                 "depends_on_disabled_cells" => cell.depends_on_disabled_cells,
-                "output" => FirebaseyUtils.ImmutableMarker(cell.output),
+                "output" => FirebaseyUtils.ImmutableMarker(defer ? page_output(notebook.notebook_id, cell) : cell.output),
                 "published_object_keys" => collect(keys(cell.published_objects)),
                 "queued" => cell.queued,
                 "running" => cell.running,
@@ -183,7 +186,7 @@ function send_notebook_changes!(🙋::ClientRequest; commentary::Any=nothing)
         counter = update_counter_for_debugging[] += 1
         
         if !isempty(🙋.session.connected_clients)
-            notebook_dict = notebook_to_js(🙋.notebook; on_code_change=🙋.session.options.evaluation.on_code_change)
+            notebook_dict = notebook_to_js(🙋.notebook; on_code_change=🙋.session.options.evaluation.on_code_change, for_page=true)
 
             for (_, client) in 🙋.session.connected_clients
                 if client.connected_notebook !== nothing && client.connected_notebook.notebook_id == 🙋.notebook.notebook_id
@@ -418,7 +421,7 @@ responses[:connect] = function response_connect(🙋::ClientRequest)
         :notebook_exists => (🙋.notebook !== nothing),
         # what the page is about to download, said before it asks: the state comes as one message,
         # and a browser shows nothing of a message until all of it is there
-        :notebook_output_bytes => (🙋.notebook === nothing ? 0 : output_bytes(🙋.notebook.cells)),
+        :notebook_output_bytes => (🙋.notebook === nothing ? 0 : page_bytes(🙋.notebook)),
         :session_options => 🙋.session.options,
         :version_info => Dict(
             :pluto => PLUTO_VERSION_STR,

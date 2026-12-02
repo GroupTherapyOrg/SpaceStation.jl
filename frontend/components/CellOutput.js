@@ -148,9 +148,12 @@ export let PlutoImage = ({ body, mime }) => {
  * persist_js_state: boolean | string,
  * last_run_timestamp: number?,
  * sanitize_html?: boolean | string,
+ * body_is_address?: boolean,
+ * width?: number,
+ * height?: number,
  * }} args
  */
-export const OutputBody = ({ mime, body, cell_id, persist_js_state = false, last_run_timestamp, sanitize_html = true }) => {
+export const OutputBody = ({ mime, body, cell_id, persist_js_state = false, last_run_timestamp, sanitize_html = true, body_is_address = false, width = 0, height = 0 }) => {
     // These two arguments might have been passed as strings if OutputBody was used as the custom HTML element <pluto-display>, with string attributes as arguments.
     sanitize_html = sanitize_html !== "false" && sanitize_html !== false
     persist_js_state = persist_js_state === "true" || persist_js_state === true
@@ -162,6 +165,13 @@ export const OutputBody = ({ mime, body, cell_id, persist_js_state = false, last
         case "image/gif":
         case "image/bmp":
         case "image/svg+xml":
+            // A heavy image is sent as its address, not as its bytes (src/webserver/DeferredOutput.jl):
+            // the browser loads it, when it comes near the screen. Its size, where known, is the room
+            // it is given until then (`data-pluto-sized`: editor.css keeps its shape).
+            if (body_is_address === true)
+                return width > 0 && height > 0
+                    ? html`<div><img type=${mime} src=${body} loading="lazy" decoding="async" width=${width} height=${height} data-pluto-sized /></div>`
+                    : html`<div><img type=${mime} src=${body} loading="lazy" decoding="async" /></div>`
             return html`<div><${PlutoImage} mime=${mime} body=${body} /></div>`
             break
         case "text/html":

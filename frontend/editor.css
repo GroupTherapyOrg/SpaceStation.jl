@@ -237,6 +237,11 @@ pluto-output img,
 pluto-output video {
     max-width: 100%;
 }
+/* An image that was told its size so that the page can make room for it before it is loaded
+   (src/webserver/DeferredOutput.jl). The size is its shape: wider than the cell, it is scaled. */
+pluto-output img[data-pluto-sized] {
+    height: auto;
+}
 
 a {
     color: var(--black);
