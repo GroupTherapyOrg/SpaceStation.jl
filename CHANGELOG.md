@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.4](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.3...v0.12.4) (2026-12-15)
+
+### Bug Fixes
+
+* browser zoom no longer shifts the viewport left or right when zooming into part of a notebook
+  * the workspace shell used `Element.scrollIntoView()` inside a `ResizeObserver` that ran on every background refresh poll and window focus event, panning a zoomed browser viewport back toward the active editor tab or terminal tab every few seconds
+  * tab strips now adjust only their own horizontal `scrollLeft` directly when overflowing or resizing, keeping the active tab visible without moving the zoomed page viewport
+  * `Ctrl` and `Meta` modified wheel gestures over tab strips are ignored so pinch-zoom and `Ctrl+wheel` zoom on macOS and Windows do not scroll the tab bar
+
 ## [0.12.3](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.2...v0.12.3) (2026-12-01)
 
 ### Features
