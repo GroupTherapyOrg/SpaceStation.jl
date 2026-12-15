@@ -79,6 +79,74 @@ import SpaceStation as Pluto
             @test post("/api/v1/file/rename?path=$(esc("made"))&newpath=$(esc("renamed"))").status == 200 && isfile(joinpath(ws, "renamed", "c.txt"))
             @test Pluto.hub_isdir(ws) === true && Pluto.hub_isdir(joinpath(ws, "nope")) === false && Pluto.hub_isdir(joinpath(ws, "a.jl")) === false
 
+            # Raw/media/meta file serving through the hub + file helper relay
+            pdf_bytes = Vector{UInt8}("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n")
+            png_bytes = UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]
+            svg_text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>"
+            html_text = "<!doctype html><html><body><script>1</script></body></html>"
+            write(joinpath(ws, "paper.pdf"), pdf_bytes)
+            write(joinpath(ws, "plot.png"), png_bytes)
+            write(joinpath(ws, "diagram.svg"), svg_text)
+            write(joinpath(ws, "report.html"), html_text)
+            write(joinpath(ws, "blob.bin"), UInt8[0x00, 0xff, 0xfe, 0x80, 0x81])
+
+            # Default text read refuses binary with 415, as before
+            @test get("$base/api/v1/file?path=$(esc("plot.png"))").status == 415
+            @test get("$base/api/v1/file?path=$(esc("blob.bin"))").status == 415
+
+            # ?meta=1 returns JSON metadata without reading file bytes
+            meta_pdf = get("$base/api/v1/file?path=$(esc("paper.pdf"))&meta=1")
+            meta_pdf_body = String(meta_pdf.body)
+            @test meta_pdf.status == 200
+            @test occursin("application/json", HTTP.header(meta_pdf, "Content-Type"))
+            @test occursin("\"mime\":\"application/pdf\"", meta_pdf_body)
+            @test occursin("\"inline\":true", meta_pdf_body)
+            @test occursin("\"size\":$(length(pdf_bytes))", meta_pdf_body)
+
+            meta_html = get("$base/api/v1/file?path=$(esc("report.html"))&meta=1")
+            @test meta_html.status == 200 && occursin("\"inline\":false", String(meta_html.body))
+
+            # ?raw=1 serves allowlisted types inline with nosniff, Accept-Ranges, ETag, and X-File-Size
+            raw_pdf = get("$base/api/v1/file?path=$(esc("paper.pdf"))&raw=1")
+            @test raw_pdf.status == 200 && raw_pdf.body == pdf_bytes
+            @test HTTP.header(raw_pdf, "Content-Type") == "application/pdf"
+            @test startswith(HTTP.header(raw_pdf, "Content-Disposition"), "inline;")
+            @test HTTP.header(raw_pdf, "X-Content-Type-Options") == "nosniff"
+            @test HTTP.header(raw_pdf, "Accept-Ranges") == "bytes"
+            @test HTTP.header(raw_pdf, "X-File-Size") == string(length(pdf_bytes))
+            etag = HTTP.header(raw_pdf, "ETag")
+            @test !isempty(etag)
+
+            # Conditional GET via If-None-Match -> 304 Not Modified
+            not_mod = get("$base/api/v1/file?path=$(esc("paper.pdf"))&raw=1"; headers=["If-None-Match" => etag])
+            @test not_mod.status == 304 && isempty(not_mod.body)
+
+            # Range request -> 206 Partial Content; unsatisfiable range -> 416
+            part = get("$base/api/v1/file?path=$(esc("paper.pdf"))&raw=1"; headers=["Range" => "bytes=0-7"])
+            @test part.status == 206 && part.body == pdf_bytes[1:8]
+            @test HTTP.header(part, "Content-Range") == "bytes 0-7/$(length(pdf_bytes))"
+            suffix = get("$base/api/v1/file?path=$(esc("paper.pdf"))&raw=1"; headers=["Range" => "bytes=-6"])
+            @test suffix.status == 206 && suffix.body == pdf_bytes[end-5:end]
+            bad_range = get("$base/api/v1/file?path=$(esc("paper.pdf"))&raw=1"; headers=["Range" => "bytes=9999-10000"])
+            @test bad_range.status == 416 && HTTP.header(bad_range, "Content-Range") == "bytes */$(length(pdf_bytes))"
+
+            # Inline SVG carries restrictive sandbox CSP
+            raw_svg = get("$base/api/v1/file?path=$(esc("diagram.svg"))&raw=1")
+            @test raw_svg.status == 200 && HTTP.header(raw_svg, "Content-Type") == "image/svg+xml"
+            @test occursin("sandbox", HTTP.header(raw_svg, "Content-Security-Policy"))
+
+            # Non-allowlisted active types (.html) are forced to attachment + octet-stream on ?raw=1
+            raw_html = get("$base/api/v1/file?path=$(esc("report.html"))&raw=1")
+            @test raw_html.status == 200 && raw_html.body == Vector{UInt8}(html_text)
+            @test HTTP.header(raw_html, "Content-Type") == "application/octet-stream"
+            @test startswith(HTTP.header(raw_html, "Content-Disposition"), "attachment;")
+
+            # Explicit ?download=1 forces attachment even for inline-allowlisted types
+            dl_png = get("$base/api/v1/file?path=$(esc("plot.png"))&download=1")
+            @test dl_png.status == 200 && dl_png.body == png_bytes
+            @test HTTP.header(dl_png, "Content-Type") == "application/octet-stream"
+            @test startswith(HTTP.header(dl_png, "Content-Disposition"), "attachment;")
+
             # the workspace a forwarded request is about travels in a header only a helper believes
             request = HTTP.Request("GET", "/api/v1/workspace/listing"); request.context[:workspace_root] = ws
             listing = Pluto.relay_to_file_helper(request)
@@ -183,6 +251,25 @@ import SpaceStation as Pluto
         end
         request = HTTP.Request("GET", "/api/v1/workspace/listing?path=%2Fa%2Fb"); request.context[:workspace_root] = "/a"
         @test Pluto._request_path(request) == Pluto.tamepath("/a/b")                                  # the most specific path wins
+    end
+    @testset "raw file range, etag, and disposition helpers" begin
+        @test Pluto._parse_byte_range("", Int64(100)) === nothing
+        @test Pluto._parse_byte_range("bytes=0-9", Int64(100)) == (Int64(0), Int64(9))
+        @test Pluto._parse_byte_range("bytes=90-", Int64(100)) == (Int64(90), Int64(99))
+        @test Pluto._parse_byte_range("bytes=-10", Int64(100)) == (Int64(90), Int64(99))
+        @test Pluto._parse_byte_range("bytes=0-999999999", Int64(50_000_000)) == (Int64(0), Pluto._RANGE_CHUNK_MAX_BYTES - 1)
+        @test Pluto._parse_byte_range("bytes=100-110", Int64(100)) === :invalid
+        @test Pluto._parse_byte_range("bytes=10-5", Int64(100)) === :invalid
+        @test Pluto._parse_byte_range("bytes=-0", Int64(100)) === :invalid
+        @test Pluto._parse_byte_range("items=0-5", Int64(100)) === :invalid
+        @test Pluto._parse_byte_range("bytes=0-0", Int64(0)) === :invalid
+        @test Pluto._etag_matches("\"10-2000\"", "\"10-2000\"")
+        @test Pluto._etag_matches("W/\"10-2000\", \"other\"", "\"10-2000\"")
+        @test Pluto._etag_matches("*", "\"10-2000\"")
+        @test !Pluto._etag_matches("\"11-2000\"", "\"10-2000\"")
+        disp = Pluto._content_disposition("inline", "fig \"2\"\nβ.pdf")
+        @test startswith(disp, "inline; filename=\"fig _2___.pdf\"; filename*=UTF-8''")
+        @test !occursin('\n', disp) && !occursin('\r', disp)
     end
     withenv("SPACESTATION_FILE_HELPER" => "0") do
         Pluto.start_file_helpers!()

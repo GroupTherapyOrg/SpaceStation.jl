@@ -328,7 +328,14 @@ function relay_to_file_helper(request::HTTP.Request)::HTTP.Response
     headers = Pair{String,String}[String(k) => String(v) for (k, v) in request.headers if lowercase(String(k)) ∉ _HOP_REQUEST_HEADERS && lowercase(String(k)) != lowercase(WORKSPACE_ROOT_HEADER)]
     ws = get(request.context, :workspace_root, nothing)
     ws === nothing || push!(headers, WORKSPACE_ROOT_HEADER => HTTP.escapeuri(String(ws)))
-    deadline = request.method == "GET" ? FILE_HELPER_DEADLINE[] * (suspect === nothing ? 1 : 4) :
+    raw_transfer = request.method == "GET" && try
+        u = HTTP.URI(request.target)
+        u.path == "/api/v1/file" && (q = HTTP.queryparams(u); get(q, "raw", "") == "1" || get(q, "download", "") == "1")
+    catch
+        false
+    end
+    deadline = raw_transfer ? FILE_HELPER_WRITE_DEADLINE[] :
+               request.method == "GET" ? FILE_HELPER_DEADLINE[] * (suspect === nothing ? 1 : 4) :
                request.method == "DELETE" ? FILE_HELPER_DEADLINE[] : FILE_HELPER_WRITE_DEADLINE[] # a removal is asked at shutdown: short
     upstream = try
         _ask_helper(h, request.method, request.target, headers, request.body; deadline)

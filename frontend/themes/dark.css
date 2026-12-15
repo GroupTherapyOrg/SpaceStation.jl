@@ -247,6 +247,10 @@
         --land-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 10px 18px -8px rgba(0, 0, 0, 0.65);
         --land-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), inset 0 0 0 1px rgba(255, 255, 255, 0.05), 0 16px 44px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4);
         --land-backdrop: rgba(5, 5, 10, 0.55);
+        --viewer-stage-bg: #14151a;
+        --viewer-checker-a: rgba(255, 255, 255, 0.065);
+        --viewer-checker-b: #1c1d24;
+        --viewer-code-bg: rgba(255, 255, 255, 0.065);
         --cm-color-code-differs-gutters: rgb(235 213 28 / 11%);
         --cm-color-line-numbers: #8d86875e;
         --cm-selection-background: hsl(215deg 64% 59% / 48%);

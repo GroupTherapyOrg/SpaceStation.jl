@@ -492,6 +492,100 @@ _api_run_lock(notebook::Notebook) = lock(_API_RUN_LOCKS_LOCK) do
     get!(ReentrantLock, _API_RUN_LOCKS, notebook.notebook_id)
 end
 
+# --- raw / media / metadata file serving (PDF, images, SVG, video, audio, fonts, downloads) ---
+#
+# Strict allowlist of MIME types safe to serve inline on the SpaceStation origin with `nosniff`.
+# Active web content (.html, .js, .xml, etc.) is deliberately omitted so workspace files can never
+# run scripts with SpaceStation's origin cookies; HTML preview uses a sandboxed iframe (`srcdoc`)
+# from the text endpoint, and SVG gets a restrictive sandbox CSP header and renders inside `<img>`.
+const _INLINE_VIEWER_MIMES = Dict{String,String}(
+    ".pdf"   => "application/pdf",
+    ".png"   => "image/png",
+    ".jpg"   => "image/jpeg",
+    ".jpeg"  => "image/jpeg",
+    ".gif"   => "image/gif",
+    ".webp"  => "image/webp",
+    ".avif"  => "image/avif",
+    ".bmp"   => "image/bmp",
+    ".ico"   => "image/x-icon",
+    ".svg"   => "image/svg+xml",
+    ".mp4"   => "video/mp4",
+    ".m4v"   => "video/mp4",
+    ".webm"  => "video/webm",
+    ".mov"   => "video/quicktime",
+    ".ogv"   => "video/ogg",
+    ".mp3"   => "audio/mpeg",
+    ".wav"   => "audio/wav",
+    ".ogg"   => "audio/ogg",
+    ".m4a"   => "audio/mp4",
+    ".flac"  => "audio/flac",
+    ".aac"   => "audio/aac",
+    ".opus"  => "audio/opus",
+    ".woff2" => "font/woff2",
+    ".woff"  => "font/woff",
+    ".ttf"   => "font/ttf",
+    ".otf"   => "font/otf",
+)
+
+const _TEXT_EDIT_MAX_BYTES = 2_000_000
+const _RAW_INLINE_MAX_BYTES = 100_000_000
+const _DOWNLOAD_MAX_BYTES = 250_000_000
+const _RANGE_CHUNK_MAX_BYTES = 8_000_000
+
+function _content_disposition(kind::AbstractString, filename::AbstractString)::String
+    clean = replace(String(filename), r"[\r\n\0]" => "_")
+    ascii_name = String(UInt8[(isascii(c) && c != '"' && c != '\\' && c >= ' ') ? UInt8(c) : UInt8('_') for c in clean])
+    isempty(ascii_name) && (ascii_name = "file")
+    "$(kind); filename=\"$(ascii_name)\"; filename*=UTF-8''$(HTTP.escapeuri(clean))"
+end
+
+_file_etag(sz::Integer, mt::Float64)::String = "\"$(sz)-$(round(Int64, mt * 1000))\""
+
+function _etag_matches(header::AbstractString, etag::AbstractString)::Bool
+    isempty(header) && return false
+    for part in split(header, ',')
+        tok = strip(part)
+        startswith(tok, "W/") && (tok = SubString(tok, 3))
+        (tok == "*" || tok == etag) && return true
+    end
+    false
+end
+
+"""
+Parse a single HTTP `Range: bytes=...` header against a file of `total` bytes.
+Returns `nothing` when no header is present, `:invalid` when malformed or unsatisfiable (caller
+returns 416), or `(start_pos, stop_pos)` as 0-indexed inclusive bounds capped at `_RANGE_CHUNK_MAX_BYTES`.
+"""
+function _parse_byte_range(header::AbstractString, total::Int64)
+    isempty(header) && return nothing
+    total <= 0 && return :invalid
+    m = match(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*(?:,.*)?$"i, header)
+    m === nothing && return :invalid
+    s1, s2 = m.captures[1], m.captures[2]
+    if isempty(s1) && isempty(s2)
+        return :invalid
+    elseif isempty(s1)
+        # Suffix range: last N bytes
+        suffix = tryparse(Int64, s2)
+        (suffix === nothing || suffix <= 0) && return :invalid
+        start_pos = max(Int64(0), total - suffix)
+        stop_pos = total - 1
+    else
+        start_pos = tryparse(Int64, s1)
+        (start_pos === nothing || start_pos < 0 || start_pos >= total) && return :invalid
+        if isempty(s2)
+            stop_pos = total - 1
+        else
+            stop_pos = tryparse(Int64, s2)
+            (stop_pos === nothing || stop_pos < start_pos) && return :invalid
+            stop_pos = min(stop_pos, total - 1)
+        end
+    end
+    # Cap each chunk so streaming large media over loopback or SSH never spikes memory
+    stop_pos = min(stop_pos, start_pos + _RANGE_CHUNK_MAX_BYTES - 1)
+    (start_pos, stop_pos)
+end
+
 # --- the API routes ---
 
 # A cell that does not run: disabled itself, or downstream of a cell that is. Said in every answer
@@ -1086,8 +1180,91 @@ function register_collab_api!(router, session::ServerSession)
         query = HTTP.queryparams(HTTP.URI(request.target))
         haskey(query, "path") || return _api_error(400, "pass ?path=/abs/file", false)
         path = tamepath(query["path"])
-        isfile(path) || return _api_error(404, "not a file: $path", false)
-        filesize(path) > 2_000_000 && return _api_error(413, "file too large to edit here (> 2 MB)", false)
+        st = try
+            offload_blocking(() -> stat(path))
+        catch
+            nothing
+        end
+        (st !== nothing && isfile(st)) || return _api_error(404, "not a file: $path", false)
+        sz = Int64(st.size)
+        mt = Float64(st.mtime)
+        ext = lowercase(splitext(path)[2])
+        inline_mime = get(_INLINE_VIEWER_MIMES, ext, nothing)
+
+        # Fast metadata-only probe (single stat, zero file bytes read) for viewers and binary cards
+        if get(query, "meta", "") == "1"
+            reported_mime = something(inline_mime, MIMEs.contenttype_from_mime(MIMEs.mime_from_path(path, MIME"application/octet-stream"())))
+            body = _json(Pair[
+                "path" => path,
+                "name" => basename(path),
+                "size" => sz,
+                "mtime" => mt,
+                "mime" => reported_mime,
+                "inline" => inline_mime !== nothing,
+            ])
+            return HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8", "Cache-Control" => "no-cache"], body * "\n")
+        end
+
+        # Raw inline media/document serving (?raw=1) or explicit file download (?download=1)
+        if get(query, "raw", "") == "1" || get(query, "download", "") == "1"
+            as_download = get(query, "download", "") == "1" || inline_mime === nothing
+            ctype = as_download ? "application/octet-stream" : inline_mime
+            etag = _file_etag(sz, mt)
+            headers = Pair{String,String}[
+                "Content-Type" => ctype,
+                "Content-Disposition" => _content_disposition(as_download ? "attachment" : "inline", basename(path)),
+                "X-Content-Type-Options" => "nosniff",
+                "Accept-Ranges" => "bytes",
+                "Cache-Control" => "no-cache",
+                "ETag" => etag,
+                "X-File-Mtime" => string(mt),
+                "X-File-Size" => string(sz),
+            ]
+            if !as_download && inline_mime == "image/svg+xml"
+                push!(headers, "Content-Security-Policy" => "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+            end
+
+            range_hdr = HTTP.header(request, "Range", "")
+            if !isempty(range_hdr)
+                parsed = _parse_byte_range(range_hdr, sz)
+                parsed === :invalid && return HTTP.Response(416, ["Content-Range" => "bytes */$sz", "Accept-Ranges" => "bytes"], "")
+                start_pos, stop_pos = parsed
+                len = Int(stop_pos - start_pos + 1)
+                bytes = try
+                    offload_blocking() do
+                        open(path, "r") do io
+                            seek(io, start_pos)
+                            read(io, len)
+                        end
+                    end
+                catch
+                    return _api_error(500, "could not read file", false)
+                end
+                isempty(bytes) && return HTTP.Response(416, ["Content-Range" => "bytes */$sz", "Accept-Ranges" => "bytes"], "")
+                actual_stop = start_pos + length(bytes) - 1
+                push!(headers, "Content-Range" => "bytes $(start_pos)-$(actual_stop)/$(sz)")
+                return HTTP.Response(206, headers, bytes)
+            end
+
+            if _etag_matches(HTTP.header(request, "If-None-Match", ""), etag)
+                return HTTP.Response(304, headers, UInt8[])
+            end
+
+            limit = as_download ? _DOWNLOAD_MAX_BYTES : _RAW_INLINE_MAX_BYTES
+            if sz > limit
+                mb = round(Int, limit / 1_000_000)
+                return _api_error(413, "file too large to load directly (> $(mb) MB)", false)
+            end
+
+            bytes = try
+                offload_blocking(() -> read(path))
+            catch
+                return _api_error(500, "could not read file", false)
+            end
+            return HTTP.Response(200, headers, bytes)
+        end
+
+        sz > _TEXT_EDIT_MAX_BYTES && return _api_error(413, "file too large to edit here (> 2 MB)", false)
         content = try
             offload_blocking(() -> read(path, String))
         catch
@@ -1095,7 +1272,7 @@ function register_collab_api!(router, session::ServerSession)
         end
         isvalid(content) || return _api_error(415, "not a UTF-8 text file", false)
         # when it was last written, for a save that must not overwrite what somebody else wrote since
-        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8", "X-File-Mtime" => string(mtime(path))], content)
+        HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8", "X-File-Mtime" => string(mt), "X-File-Size" => string(sz)], content)
     end
     HTTP.register!(router, "GET", "/api/v1/file", _offloaded(serve_api_file_get))
 

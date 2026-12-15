@@ -1876,9 +1876,44 @@ const TerminalView = ({ tid, cwd, root, visible, scheme, notebook_env, agent, on
 // dirty state per open file, shared so close_tab can warn
 const file_dirty = new Map()
 
+/** Classify a file by extension so binary/media files skip CodeMirror and plain code skips FileViewers. */
+const file_view_kind = (path) => {
+    const name = String(path).split(/[\\/]/).pop() ?? ""
+    const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : ""
+    if (ext === "pdf") return "pdf"
+    if (ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp" || ext === "avif" || ext === "bmp" || ext === "ico") return "image"
+    if (ext === "svg") return "svg"
+    if (ext === "mp4" || ext === "m4v" || ext === "webm" || ext === "mov" || ext === "ogv") return "video"
+    if (ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "m4a" || ext === "flac" || ext === "aac" || ext === "opus") return "audio"
+    if (ext === "woff" || ext === "woff2" || ext === "ttf" || ext === "otf") return "font"
+    if (ext === "csv") return "csv"
+    if (ext === "tsv") return "tsv"
+    if (ext === "md" || ext === "markdown") return "markdown"
+    if (ext === "html" || ext === "htm") return "html"
+    if (ext === "json") return "json"
+    return "text"
+}
+
+let file_viewers_promise = null
+const load_file_viewers = () => (file_viewers_promise ??= import("./common/FileViewers.js"))
+
+const ViewModeSwitch = ({ options, value, on_change }) => html`<div class="viewer-mode-switch" role="group" aria-label="View mode">
+    ${options.map(
+        (opt) =>
+            html`<button
+                type="button"
+                class="viewer-mode-btn ${value === opt.id ? "active" : ""}"
+                aria-pressed=${value === opt.id ? "true" : "false"}
+                onClick=${() => on_change(opt.id)}
+            >
+                ${opt.label}
+            </button>`
+    )}
+</div>`
+
 /** A text-file editor pane built on Pluto's own bundled CodeMirror (imports/CodemirrorPlutoSetup.js),
  *  with syntax colors wired to Pluto's --cm-color-* theme variables. Save with the button or Ctrl/Cmd+S. */
-const FileEditorPane = ({ path, label, visible, on_dirty }) => {
+const FileEditorPane = ({ path, label, visible, active_mode = true, on_dirty, toolbar_extra = null, on_text_change = null, on_saved = null, on_fallback = null, reload_token = 0 }) => {
     const node_ref = useRef(null)
     const view_ref = useRef(null)
     const started = useRef(false)
@@ -1886,6 +1921,12 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
     const escaped = useRef(false)
     const [status, set_status] = useState("Loading…")
     const [failed, set_failed] = useState(false)
+    const on_text_change_ref = useRef(on_text_change)
+    on_text_change_ref.current = on_text_change
+    const on_saved_ref = useRef(on_saved)
+    on_saved_ref.current = on_saved
+    const on_fallback_ref = useRef(on_fallback)
+    on_fallback_ref.current = on_fallback
 
     // What is on disk as far as this editor knows: the text, how its lines end, and when it was written.
     // The editor holds every line break as "\n", whatever the file has. A file whose lines end in
@@ -1927,6 +1968,7 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
                 mark_dirty(view.state.doc.toString() !== shown)
                 set_failed(false)
                 set_status("Saved")
+                on_saved_ref.current?.(shown)
                 setTimeout(() => set_status(""), 1500)
             } catch (e) {
                 set_failed(true)
@@ -1935,6 +1977,34 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
         },
         [path, mark_dirty]
     )
+    const reload_from_disk = useCallback(async () => {
+        const view = view_ref.current
+        if (view == null || file_dirty.get(path)) return
+        try {
+            const response = await fetch(`./api/v1/file?path=${encodeURIComponent(path)}`)
+            if (!response.ok) throw new Error(await failure_text(response))
+            const content = await response.text()
+            const breaks = (content.match(/\n/g) ?? []).length
+            const crlf = (content.match(/\r\n/g) ?? []).length
+            const normalized = content.replace(/\r\n?/g, "\n")
+            saved_ref.current = { text: normalized, mtime: response.headers.get("X-File-Mtime"), eol: crlf > 0 && crlf * 2 >= breaks ? "\r\n" : "\n" }
+            if (view.state.doc.toString() !== normalized) {
+                view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: normalized } })
+            }
+            mark_dirty(false)
+            on_text_change_ref.current?.(normalized)
+            set_failed(false)
+            set_status("Reloaded")
+            setTimeout(() => set_status(""), 1200)
+        } catch (e) {
+            set_failed(true)
+            set_status(`Could not reload: ${e?.message ?? e}`)
+        }
+    }, [path, mark_dirty])
+    useEffect(() => {
+        if (reload_token > 0 && view_ref.current != null && !file_dirty.get(path)) void reload_from_disk()
+    }, [reload_token, path, reload_from_disk])
+
     // ⌘S / Ctrl+S from anywhere in the shell saves the file in front (see handle_tab_keys)
     useEffect(() => {
         if (!visible) return
@@ -1943,20 +2013,27 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
         return () => window.removeEventListener("spacestation:save-file", on_save)
     }, [visible, save])
 
-
     useEffect(() => {
         if (!visible || started.current || node_ref.current == null) return
         started.current = true
         ;(async () => {
             try {
-                const cm = await import("./imports/CodemirrorPlutoSetup.js")
                 const response = await fetch(`./api/v1/file?path=${encodeURIComponent(path)}`)
-                if (!response.ok) throw new Error(await failure_text(response))
+                if (!response.ok) {
+                    const msg = await failure_text(response)
+                    if ((response.status === 415 || response.status === 413) && on_fallback_ref.current != null) {
+                        on_fallback_ref.current(msg)
+                        return
+                    }
+                    throw new Error(msg)
+                }
                 const content = await response.text()
+                const cm = await import("./imports/CodemirrorPlutoSetup.js")
                 const breaks = (content.match(/\n/g) ?? []).length
                 const crlf = (content.match(/\r\n/g) ?? []).length
-                saved_ref.current = { text: content.replace(/\r\n?/g, "\n"), mtime: response.headers.get("X-File-Mtime"), eol: crlf > 0 && crlf * 2 >= breaks ? "\r\n" : "\n" }
-                const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+                const normalized = content.replace(/\r\n?/g, "\n")
+                saved_ref.current = { text: normalized, mtime: response.headers.get("X-File-Mtime"), eol: crlf > 0 && crlf * 2 >= breaks ? "\r\n" : "\n" }
+                on_text_change_ref.current?.(normalized)
                 const pluto_colors = cm.HighlightStyle.define(
                     [
                         { tag: cm.tags.keyword, color: "var(--cm-color-keyword)" },
@@ -1971,11 +2048,12 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
                     ],
                     { all: { color: "var(--cm-color-editor-text)" } }
                 )
-                const ext = path.split(".").pop()?.toLowerCase()
+                const name = path.split(/[\\/]/).pop() ?? ""
+                const ext = name.includes(".") ? name.split(".").pop()?.toLowerCase() : ""
                 const language =
                     ext === "jl"
                         ? [cm.julia()]
-                        : ext === "md"
+                        : ext === "md" || ext === "markdown"
                           ? [cm.markdown()]
                           : ext === "toml"
                             ? (() => {
@@ -1985,15 +2063,17 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
                                       return []
                                   }
                               })()
-                            : ext === "css"
+                            : ext === "css" || ext === "scss"
                               ? [cm.css()]
-                              : ext === "js" || ext === "mjs"
+                              : ext === "js" || ext === "mjs" || ext === "cjs" || ext === "jsx" || ext === "ts" || ext === "tsx" || ext === "json" || ext === "jsonl"
                                 ? [cm.javascript()]
-                                : ext === "html"
+                                : ext === "html" || ext === "htm" || ext === "svg" || ext === "xml"
                                   ? [cm.html()]
-                                  : ext === "py"
+                                  : ext === "py" || ext === "pyw"
                                     ? [cm.python()]
-                                    : []
+                                    : ext === "sql" && typeof cm.sql === "function"
+                                      ? [cm.sql()]
+                                      : []
                 const view = new cm.EditorView({
                     state: cm.EditorState.create({
                         doc: content,
@@ -2022,7 +2102,11 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
                             ]),
                             cm.EditorView.updateListener.of((update) => {
                                 // unsaved means "differs from what is on disk": undoing back to it is saved again
-                                if (update.docChanged) mark_dirty(update.state.doc.toString() !== saved_ref.current.text)
+                                if (update.docChanged) {
+                                    const current = update.state.doc.toString()
+                                    mark_dirty(current !== saved_ref.current.text)
+                                    on_text_change_ref.current?.(current)
+                                }
                             }),
                             cm.EditorView.theme({}, { dark: prefers_dark() }),
                         ],
@@ -2040,7 +2124,7 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
                 view_ref.current = view
                 set_status("")
                 // it has only now come into being: if its tab is still the one in front, it gets the keyboard
-                if (node_ref.current.closest(".pane.active") != null && document.querySelector("dialog[open], .land-menu.context") == null) view.focus()
+                if (active_mode && node_ref.current.closest(".pane.active") != null && document.querySelector("dialog[open], .land-menu.context") == null) view.focus()
             } catch (e) {
                 set_failed(true)
                 set_status(`Could not be opened: ${e?.message ?? e}`)
@@ -2059,13 +2143,233 @@ const FileEditorPane = ({ path, label, visible, on_dirty }) => {
         }
     }, [])
 
-    return html`<div class="file-pane">
+    return html`<div class="file-pane ${active_mode ? "" : "viewer-layer-hidden"}">
         <div class="file-toolbar">
             <span class="file-path" title=${path}>${label ?? path}</span>
             <span class="file-status ${failed ? "error" : ""}" role="status">${status !== "" ? status : dirty ? "Unsaved changes" : ""}</span>
+            ${toolbar_extra}
+            <button
+                type="button"
+                class="icon-button viewer-btn"
+                disabled=${dirty || view_ref.current == null}
+                onClick=${reload_from_disk}
+                title=${dirty ? "Save or discard changes before reloading" : "Reload from disk"}
+                aria-label="Reload from disk"
+            >
+                <svg class="ico" aria-hidden="true"><use href="#i-refresh" /></svg>
+            </button>
             <button class="text-button file-save ${dirty ? "primary" : ""}" disabled=${!dirty} onClick=${save} title=${`Save (${is_mac ? "⌘S" : "Ctrl+S"})`}>Save</button>
         </div>
         <div class="file-editor" ref=${node_ref}></div>
+    </div>`
+}
+
+/** Unified file tab pane: routes binary/media to lazy FileViewers, dual-mode files (SVG, CSV/TSV,
+ *  Markdown, HTML, JSON) to live-synced Preview + Source, and everything else to CodeMirror with
+ *  a clean binary/oversized fallback card. */
+const FilePane = ({ path, label, visible, on_dirty }) => {
+    const kind = file_view_kind(path)
+    const is_pure_viewer = kind === "pdf" || kind === "image" || kind === "video" || kind === "audio" || kind === "font"
+    const is_dual = kind === "svg" || kind === "csv" || kind === "tsv" || kind === "markdown" || kind === "html" || kind === "json"
+    const default_mode = kind === "html" || kind === "json" ? "source" : "preview"
+
+    const [mode, set_mode] = useState(default_mode)
+    const [source_opened, set_source_opened] = useState(default_mode === "source")
+    const [viewers, set_viewers] = useState(null)
+    const [viewer_err, set_viewer_err] = useState(null)
+    const [fallback_reason, set_fallback_reason] = useState(null)
+    const [preview_text, set_preview_text] = useState(null)
+    const [preview_err, set_preview_err] = useState(null)
+    const [preview_rev, set_preview_rev] = useState(0)
+    const [svg_rev, set_svg_rev] = useState(0)
+
+    const needs_viewers = is_pure_viewer || fallback_reason != null || (is_dual && mode === "preview")
+    useEffect(() => {
+        if (!visible || !needs_viewers || viewers != null) return
+        let cancelled = false
+        load_file_viewers()
+            .then((mod) => {
+                if (!cancelled) set_viewers(mod)
+            })
+            .catch((e) => {
+                if (!cancelled) set_viewer_err(String(e?.message ?? e))
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [visible, needs_viewers, viewers])
+
+    // Text-backed dual-mode files opened in preview first fetch raw text directly without loading CodeMirror.
+    const needs_direct_text = (kind === "csv" || kind === "tsv" || kind === "markdown" || kind === "html" || kind === "json") && mode === "preview" && !source_opened
+    useEffect(() => {
+        if (!visible || !needs_direct_text) return
+        let cancelled = false
+        set_preview_err(null)
+        ;(async () => {
+            try {
+                const r = await fetch(`./api/v1/file?path=${encodeURIComponent(path)}`)
+                if (cancelled) return
+                if (!r.ok) {
+                    const msg = await failure_text(r)
+                    if (r.status === 415 || r.status === 413) {
+                        set_fallback_reason(msg)
+                        return
+                    }
+                    set_preview_err(msg)
+                    return
+                }
+                const txt = await r.text()
+                if (!cancelled) set_preview_text(txt.replace(/\r\n?/g, "\n"))
+            } catch (e) {
+                if (!cancelled) set_preview_err(String(e?.message ?? e))
+            }
+        })()
+        return () => {
+            cancelled = true
+        }
+    }, [visible, needs_direct_text, path, preview_rev])
+
+    const switch_mode = useCallback((next) => {
+        if (next === "source") set_source_opened(true)
+        set_mode(next)
+    }, [])
+
+    const on_fallback = useCallback((reason) => set_fallback_reason(reason), [])
+    const reload_dual = useCallback(() => set_preview_rev((n) => n + 1), [])
+    const on_saved = useCallback(() => {
+        if (kind === "svg") set_svg_rev((n) => n + 1)
+    }, [kind])
+
+    if (viewer_err != null) {
+        return html`<div class="file-pane">
+            <div class="file-toolbar">
+                <span class="file-path" title=${path}>${label ?? path}</span>
+                <span class="file-status error" role="status">Viewer failed to load: ${viewer_err}</span>
+            </div>
+        </div>`
+    }
+
+    if (fallback_reason != null) {
+        if (viewers == null) {
+            return html`<div class="file-pane"><div class="file-toolbar"><span class="file-path" title=${path}>${label ?? path}</span><span class="file-status">Loading…</span></div></div>`
+        }
+        return html`<${viewers.BinaryFallbackCard} path=${path} label=${label} reason=${fallback_reason} on_reload=${() => set_fallback_reason(null)} />`
+    }
+
+    if (is_pure_viewer) {
+        if (viewers == null) {
+            return html`<div class="file-pane"><div class="file-toolbar"><span class="file-path" title=${path}>${label ?? path}</span><span class="file-status">Loading…</span></div></div>`
+        }
+        if (kind === "pdf") return html`<${viewers.PdfViewer} path=${path} label=${label} visible=${visible} />`
+        if (kind === "image") return html`<${viewers.ImageViewer} path=${path} label=${label} visible=${visible} />`
+        if (kind === "video" || kind === "audio") return html`<${viewers.MediaViewer} path=${path} label=${label} visible=${visible} media_kind=${kind} />`
+        if (kind === "font") return html`<${viewers.FontViewer} path=${path} label=${label} visible=${visible} />`
+    }
+
+    if (!is_dual) {
+        return html`<${FileEditorPane} path=${path} label=${label} visible=${visible} on_dirty=${on_dirty} on_fallback=${on_fallback} />`
+    }
+
+    const mode_options =
+        kind === "csv" || kind === "tsv"
+            ? [
+                  { id: "preview", label: "Table" },
+                  { id: "source", label: "Source" },
+              ]
+            : kind === "json"
+              ? [
+                    { id: "source", label: "Source" },
+                    { id: "preview", label: "Tree" },
+                ]
+              : kind === "html"
+                ? [
+                      { id: "source", label: "Source" },
+                      { id: "preview", label: "Preview" },
+                  ]
+                : [
+                      { id: "preview", label: "Preview" },
+                      { id: "source", label: "Source" },
+                  ]
+    const switcher = html`<${ViewModeSwitch} options=${mode_options} value=${mode} on_change=${switch_mode} />`
+
+    const render_preview = () => {
+        if (mode !== "preview") return null
+        if (viewers == null) {
+            return html`<div class="file-pane">
+                <div class="file-toolbar">
+                    <span class="file-path" title=${path}>${label ?? path}</span>
+                    ${switcher}
+                    <span class="file-status">Loading…</span>
+                </div>
+            </div>`
+        }
+        if (kind === "svg") {
+            const dirty_svg = source_opened && file_dirty.get(path) ? preview_text : null
+            return html`<${viewers.ImageViewer}
+                path=${path}
+                label=${label}
+                visible=${visible}
+                mode_switch=${switcher}
+                live_svg_text=${dirty_svg}
+                external_rev=${svg_rev}
+            />`
+        }
+        if (preview_err != null) {
+            return html`<div class="file-pane">
+                <div class="file-toolbar">
+                    <span class="file-path" title=${path}>${label ?? path}</span>
+                    <span class="file-status error" role="status">${preview_err}</span>
+                    ${switcher}
+                </div>
+            </div>`
+        }
+        if (preview_text == null) {
+            return html`<div class="file-pane">
+                <div class="file-toolbar">
+                    <span class="file-path" title=${path}>${label ?? path}</span>
+                    ${switcher}
+                    <span class="file-status">Loading…</span>
+                </div>
+            </div>`
+        }
+        if (kind === "csv" || kind === "tsv") {
+            return html`<${viewers.TableViewer}
+                path=${path}
+                label=${label}
+                text=${preview_text}
+                delimiter=${kind === "tsv" ? "\t" : ","}
+                mode_switch=${switcher}
+                on_reload=${reload_dual}
+            />`
+        }
+        if (kind === "markdown") {
+            return html`<${viewers.MarkdownViewer} path=${path} label=${label} text=${preview_text} mode_switch=${switcher} on_reload=${reload_dual} />`
+        }
+        if (kind === "html") {
+            return html`<${viewers.HtmlViewer} path=${path} label=${label} text=${preview_text} mode_switch=${switcher} on_reload=${reload_dual} />`
+        }
+        if (kind === "json") {
+            return html`<${viewers.JsonViewer} path=${path} label=${label} text=${preview_text} mode_switch=${switcher} on_reload=${reload_dual} />`
+        }
+        return null
+    }
+
+    return html`<div class="viewer-dual-host">
+        ${render_preview()}
+        ${source_opened
+            ? html`<${FileEditorPane}
+                  path=${path}
+                  label=${label}
+                  visible=${visible}
+                  active_mode=${mode === "source"}
+                  on_dirty=${on_dirty}
+                  toolbar_extra=${switcher}
+                  on_text_change=${set_preview_text}
+                  on_saved=${on_saved}
+                  on_fallback=${on_fallback}
+                  reload_token=${preview_rev}
+              />`
+            : null}
     </div>`
 }
 
@@ -2214,7 +2518,7 @@ const Land = () => {
             const primary = mod && !e.altKey
             const second = mac ? e.ctrlKey && !e.metaKey && !e.altKey : e.altKey && !e.ctrlKey && !e.metaKey
             const id = tab_keys_ref.current.active
-            if (id != null && ((primary && (mac || !in_terminal)) || (second && !in_terminal))) {
+            if (id != null && document.querySelector("dialog[open]") == null && ((primary && (mac || !in_terminal)) || (second && !in_terminal))) {
                 e.preventDefault()
                 e.stopPropagation()
                 close_tab_ref.current?.(id)
@@ -2943,7 +3247,7 @@ const Land = () => {
     useEffect(() => {
         const on_message = (/** @type {MessageEvent} */ e) => {
             if (e.origin !== location.origin && e.origin !== content_origin) return
-            const frame = [...document.querySelectorAll("#frames iframe")].find((f) => /** @type {HTMLIFrameElement} */ (f).contentWindow === e.source)
+            const frame = [...document.querySelectorAll("#frames > iframe")].find((f) => /** @type {HTMLIFrameElement} */ (f).contentWindow === e.source)
             if (frame == null) return
             if (e.data?.type === "spacestation:close-notebook-tab") {
                 const id = /** @type {HTMLIFrameElement} */ (frame).dataset.tabId
@@ -3782,7 +4086,7 @@ const Land = () => {
                             ${tabs.map((t) =>
                                 t.kind === "file"
                                     ? html`<div key=${t.id} class="pane ${t.id === active ? "active" : ""}">
-                                          <${FileEditorPane} path=${t.path} label=${relative_path(t.path)} visible=${t.id === active} on_dirty=${set_tab_dirty} />
+                                          <${FilePane} path=${t.path} label=${relative_path(t.path)} visible=${t.id === active} on_dirty=${set_tab_dirty} />
                                       </div>`
                                     : PAGE.host != null && content_base == null
                                       ? null // a remote notebook's page is the remote's: not before the hub says which origin it gets

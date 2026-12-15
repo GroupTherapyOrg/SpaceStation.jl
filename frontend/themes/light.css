@@ -253,6 +253,10 @@
         --land-lift: 0 1px 2px rgba(80, 60, 15, 0.1), 0 6px 12px -6px rgba(80, 60, 15, 0.26);
         --land-shadow: 0 0 0 1px rgba(80, 60, 15, 0.1), 0 14px 40px -6px rgba(60, 45, 10, 0.3), 0 2px 6px rgba(60, 45, 10, 0.1);
         --land-backdrop: rgba(60, 50, 30, 0.3);
+        --viewer-stage-bg: hsl(44deg 24% 94%);
+        --viewer-checker-a: rgba(0, 0, 0, 0.055);
+        --viewer-checker-b: #ffffff;
+        --viewer-code-bg: rgba(80, 60, 15, 0.055);
         --cm-color-code-differs-gutters: rgba(214, 172, 35, 0.2);
         --cm-color-line-numbers: #8d86875e;
         --cm-selection-background: hsl(214deg 100% 73% / 48%);

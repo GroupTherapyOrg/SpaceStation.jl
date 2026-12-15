@@ -638,6 +638,152 @@ await step("terminal: fonts drawn", false, async () => (report.seen.terminal_fon
 await shot("6-terminal")
 await step("workspace: scrollbars", false, async () => (report.seen.workspace_scroll = await scroll_report()))
 
+await step("viewers: PDF, PNG, SVG, CSV, Markdown, HTML sandbox, JSON tree, and binary card", true, async () => {
+    const click_tree = async (name) => {
+        const ok = await page.evaluate((n) => {
+            const b = [...document.querySelectorAll("#land button.entry")].find((x) => x.innerText.trim() === n)
+            if (!b) return false
+            b.click()
+            return true
+        }, name)
+        expect(ok, `tree entry not found: ${name}`)
+    }
+    await click_tree("results 2026")
+    await until(() => page.evaluate(() => [...document.querySelectorAll("#land button.entry")].some((b) => b.innerText.trim() === "paper.pdf")), { what: "results 2026 contents" })
+
+    // PDF
+    await click_tree("paper.pdf")
+    const pdf = await until(() => page.evaluate(() => {
+        const f = document.querySelector("#frames > .pane.active iframe.viewer-pdf-frame")
+        if (!f) return null
+        const r = f.getBoundingClientRect()
+        return r.height > 150 ? { src: f.getAttribute("src"), h: Math.round(r.height) } : null
+    }), { what: "PDF iframe" })
+    expect(pdf.src && pdf.src.includes("raw=1"), `unexpected PDF src: ${pdf.src}`)
+
+    // PNG + zoom + backdrop toggle
+    await click_tree("figure.png")
+    const png = await until(() => page.evaluate(() => {
+        const p = document.querySelector("#frames > .pane.active")
+        const img = p?.querySelector("img.viewer-image")
+        return img && img.complete && img.naturalWidth > 0 ? { w: img.naturalWidth, h: img.naturalHeight } : null
+    }), { what: "PNG image" })
+    expect(png.w === 1 && png.h === 1, `unexpected PNG dimensions: ${JSON.stringify(png)}`)
+    const zoom = await page.evaluate(async () => {
+        const p = document.querySelector("#frames > .pane.active")
+        const plus = [...p.querySelectorAll(".viewer-ctrl-btn")].find((b) => b.textContent.trim() === "+")
+        plus?.click()
+        await new Promise((r) => setTimeout(r, 80))
+        return p.querySelector(".viewer-zoom-readout")?.textContent
+    })
+    expect(zoom === "125%", `PNG zoom did not update: ${zoom}`)
+
+    // SVG preview <-> source
+    await click_tree("diagram.svg")
+    await until(() => page.evaluate(() => {
+        const img = document.querySelector("#frames > .pane.active img.viewer-image")
+        return img && img.complete && img.naturalWidth > 0
+    }), { what: "SVG preview" })
+    const svg_source_ok = await page.evaluate(async () => {
+        const p = document.querySelector("#frames > .pane.active")
+        ;[...p.querySelectorAll(".viewer-mode-btn")].find((b) => b.textContent.trim() === "Source")?.click()
+        for (let i = 0; i < 40; i++) {
+            if (p.querySelector(".cm-content")?.innerText?.includes("<svg")) return true
+            await new Promise((r) => setTimeout(r, 100))
+        }
+        return false
+    })
+    expect(svg_source_ok, "SVG Source mode did not load CodeMirror")
+
+    // CSV table sort + filter
+    await click_tree("metrics.csv")
+    await until(() => page.evaluate(() => document.querySelectorAll("#frames > .pane.active table.viewer-table tbody tr").length === 4), { what: "CSV rows" })
+    const csv = await page.evaluate(async () => {
+        const p = document.querySelector("#frames > .pane.active")
+        ;[...p.querySelectorAll("th.viewer-table-head")].find((th) => th.textContent.includes("score"))?.click()
+        await new Promise((r) => setTimeout(r, 80))
+        const first = p.querySelector("table.viewer-table tbody tr")?.innerText?.replace(/\s+/g, " ").trim()
+        const inp = p.querySelector("input.viewer-filter-input")
+        inp.value = "alpha"
+        inp.dispatchEvent(new Event("input", { bubbles: true }))
+        await new Promise((r) => setTimeout(r, 80))
+        const filtered = p.querySelectorAll("table.viewer-table tbody tr").length
+        return { first, filtered }
+    })
+    expect(csv.first.includes("beta") && csv.first.includes("2.1") && csv.filtered === 1, `CSV sort/filter failed: ${JSON.stringify(csv)}`)
+
+    // Markdown with relative image + table + code block
+    await click_tree("report.md")
+    const md = await until(() => page.evaluate(() => {
+        const p = document.querySelector("#frames > .pane.active")
+        const img = p?.querySelector(".viewer-md-doc img")
+        if (!img || !img.complete || img.naturalWidth === 0) return null
+        return {
+            h1: p.querySelector(".viewer-md-doc h1")?.textContent,
+            imgW: img.naturalWidth,
+            table: !!p.querySelector(".viewer-md-doc table"),
+            code: !!p.querySelector(".viewer-md-doc .md-code-block"),
+        }
+    }), { what: "Markdown preview with relative image" })
+    expect(md.h1 === "Viewer Report" && md.imgW === 1 && md.table && md.code, `Markdown preview incomplete: ${JSON.stringify(md)}`)
+
+    // HTML starts in Source, switches to strictly sandboxed Preview
+    await click_tree("chart.html")
+    await until(() => page.evaluate(() => document.querySelector("#frames > .pane.active .cm-content")?.innerText?.includes("init")), { what: "HTML source" })
+    const html_prev = await page.evaluate(async () => {
+        const p = document.querySelector("#frames > .pane.active")
+        ;[...p.querySelectorAll(".viewer-mode-btn")].find((b) => b.textContent.trim() === "Preview")?.click()
+        await new Promise((r) => setTimeout(r, 400))
+        const f = p.querySelector("iframe.viewer-html-frame")
+        let cross_blocked = false
+        try { void f?.contentWindow?.document?.body } catch { cross_blocked = true }
+        return { sandbox: f?.getAttribute("sandbox"), h: Math.round(f?.getBoundingClientRect()?.height || 0), cross_blocked }
+    })
+    expect(html_prev.sandbox === "allow-scripts" && html_prev.h > 150 && html_prev.cross_blocked, `HTML sandbox failed: ${JSON.stringify(html_prev)}`)
+
+    // JSON starts in Source, switches to collapsible Tree
+    await click_tree("config.json")
+    await until(() => page.evaluate(() => document.querySelector("#frames > .pane.active .cm-content")?.innerText?.includes("SpaceStation")), { what: "JSON source" })
+    const json_tree = await page.evaluate(async () => {
+        const p = document.querySelector("#frames > .pane.active")
+        ;[...p.querySelectorAll(".viewer-mode-btn")].find((b) => b.textContent.trim() === "Tree")?.click()
+        await new Promise((r) => setTimeout(r, 200))
+        return p.querySelector(".viewer-json-tree")?.innerText?.replace(/\s+/g, " ")
+    })
+    expect(json_tree && json_tree.includes("SpaceStation") && json_tree.includes("zeroDeps"), `JSON tree failed: ${json_tree}`)
+
+    // Binary file renders calm fallback card
+    await click_tree("blob.bin")
+    const card = await until(() => page.evaluate(() => document.querySelector("#frames > .pane.active .viewer-card")?.innerText?.replace(/\s+/g, " ").trim()), { what: "binary fallback card" })
+    expect(card.includes("blob.bin") && card.includes("Download"), `binary card unexpected: ${card}`)
+
+    return { pdf: pdf.h, png, csv, md: md.h1, html_sandbox: html_prev.sandbox }
+})
+await step("keys: close-tab shortcut closes active tab and ignores presses while a dialog is open", true, async () => {
+    const count = () => page.evaluate(() => document.querySelectorAll(".tab:not(.terminal-tab)").length)
+    await page.evaluate(() => document.querySelector("#land button.entry").focus())
+    const before = await count()
+    const close_chord = process.platform === "darwin" ? ["Control", "KeyW"] : ["Alt", "KeyW"]
+    await chord(close_chord)
+    await wait(350)
+    const after = await count()
+    expect(after === before - 1, `expected ${before - 1} tabs after close shortcut, got ${after}`)
+    // While a modal <dialog open> is open, the close-tab shortcut must not close tabs behind it
+    const guarded = await page.evaluate(() => {
+        const d = document.createElement("dialog")
+        document.body.appendChild(d)
+        d.showModal()
+        const n0 = document.querySelectorAll(".tab:not(.terminal-tab)").length
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }))
+        const n1 = document.querySelectorAll(".tab:not(.terminal-tab)").length
+        d.close()
+        d.remove()
+        return n0 === n1
+    })
+    expect(guarded, "close-tab shortcut fired while a dialog was open")
+    return { before, after, guarded }
+})
+
 await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }])
 await wait(1200)
 await shot("7-dark")
