@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.13.0...v0.13.1) (2026-12-15)
+
+### Features
+
+* manual `Fresh install` action on remote host rows in the launcher
+  * clicking `Fresh install` on any connected or disconnected SSH host row bypasses the cached quick-reconnect entry, pulls the latest commit from `main`, runs `Pkg.instantiate()` cleanly, stops any existing SpaceStation servers on that node after the new version is ready, and launches a fresh server
+  * shows a confirmation prompt before stopping running notebooks or terminals inside SpaceStation on that node, while leaving files on disk, sibling nodes on shared home storage, and cluster allocations untouched
+  * exposes `POST /api/v1/remote/open?host=<host>&fresh=1` for scripting and launcher integration, and resets the fresh flag once connected so later automatic tunnel reconnects remain non-destructive
+
 ## [0.13.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.4...v0.13.0) (2026-12-15)
 
 ### Features

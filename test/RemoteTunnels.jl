@@ -1019,9 +1019,52 @@ end
 
             # the scripts that install and replace are valid shell
             for script in (Pluto._install_version_script("/opt/my julia/bin/julia", fifth_commit), Pluto._install_poll_script(fifth_commit),
-                    Pluto._retire_idle_servers_script(fifth_commit), Pluto._prepare_version_script(), Pluto._SCAN_REMOTE_SERVERS_SNIPPET)
+                    Pluto._retire_idle_servers_script(fifth_commit), Pluto._stop_node_servers_script(),
+                    Pluto._prepare_version_script(), Pluto._prepare_version_script(; force=true), Pluto._SCAN_REMOTE_SERVERS_SNIPPET)
                 path, io = mktemp(); write(io, script); close(io)
                 @test success(`bash -n $path`)
+            end
+
+            # Explicit fresh install stops a busy server on THIS node, cleans stale files, and leaves sibling nodes alone
+            if Sys.which("curl") !== nothing
+                let me = strip(read(`hostname`, String)),
+                    servers = joinpath(home, ".local", "state", "pluto", "servers")
+                    mkpath(servers)
+                    next_free_port() = (srv = Sockets.listen(Sockets.localhost, 0); port = Int(Sockets.getsockname(srv)[2]); close(srv); port)
+                    port = next_free_port(); stopped = Ref(0)
+                    server = HTTP.serve!("127.0.0.1", port; verbose=-1) do request
+                        if occursin("/api/v1/config", request.target)
+                            return occursin("secret=s3cret", request.target) ? HTTP.Response(200, "OK") : HTTP.Response(403, "Denied")
+                        end
+                        occursin("/api/v1/shutdown", request.target) && (stopped[] += 1)
+                        HTTP.Response(200, occursin("/api/v1/notebooks", request.target) ? """[{"notebook_id": "busy"}]""" : "OK")
+                    end
+                    hub = Base.run(pipeline(`sleep 600`; stdout=devnull, stderr=devnull); wait=false)
+                    sibling = Base.run(pipeline(`sleep 600`; stdout=devnull, stderr=devnull); wait=false)
+                    hubfile = joinpath(servers, "$(me)-$(port).json")
+                    stalefile = joinpath(servers, "stale-$(port).json")
+                    siblingfile = joinpath(servers, "other-node-$(port).json")
+                    exec_sh(script) = read(pipeline(setenv(`bash -c $script`, base_env); stderr=devnull), String)
+                    try
+                        # A stale file for the same port with the wrong secret is cleaned without stopping the real server
+                        write(stalefile, """{"pid": 999999999, "host": "127.0.0.1", "port": $(port), "node": "$(me)", "secret": "wrong", "hub": true}\n""")
+                        write(siblingfile, """{"pid": $(getpid(sibling)), "host": "127.0.0.1", "port": $(port), "node": "other-node", "secret": "s3cret", "hub": true}\n""")
+                        @test occursin("__STOPPED__", exec_sh(Pluto._stop_node_servers_script()))
+                        @test stopped[] == 0 && !isfile(stalefile) && isfile(siblingfile) && process_running(sibling)
+
+                        # The real server on THIS node is stopped even though a notebook is open, while sibling stays untouched
+                        write(hubfile, """{"pid": $(getpid(hub)), "host": "127.0.0.1", "port": $(port), "node": "$(me)", "secret": "s3cret", "hub": true, "commit": "$(fifth_commit)"}\n""")
+                        @test occursin("__STOPPED__", exec_sh(Pluto._stop_node_servers_script()))
+                        @test stopped[] == 1 && !isfile(hubfile)
+                        @test timedwait(() -> !process_running(hub), 10) == :ok
+                        @test isfile(siblingfile) && process_running(sibling)
+                    finally
+                        close(server)
+                        try kill(hub) catch end
+                        try kill(sibling) catch end
+                        rm(siblingfile; force=true)
+                    end
+                end
             end
 
             # an install: detached, its marker beside the version, attached to when it is already under way
@@ -1060,3 +1103,41 @@ end
         end
     end
 end
+
+@testset "Fresh remote session lifecycle" begin
+    state = mktempdir()
+    withenv("XDG_STATE_HOME" => state) do
+        # 9-arg constructor defaults fresh to false; 10-arg sets fresh explicitly
+        normal = Pluto.RemoteSession("fresh-test-node", "connecting", "", 0, "", "", nothing, nothing, false)
+        @test !normal.fresh
+        fresh_r = Pluto.RemoteSession("fresh-test-node", "connecting", "", 0, "", "", nothing, nothing, false, true)
+        @test fresh_r.fresh
+
+        # Reaching ready clears fresh so a future watchdog tunnel rebuild stays non-destructive
+        Pluto._mark_remote_ready!(fresh_r, 45290, 1234, "sec", "node-a"; node_of=(_ -> "node-a"))
+        @test fresh_r.state == "ready"
+        @test !fresh_r.fresh
+        @test haskey(Pluto._read_known_remotes(), "fresh-test-node")
+
+        # open_remote_session!(host; fresh=true) cancels an existing ready session, clears known-remotes, and is idempotent on double-click
+        proc = Base.run(pipeline(`sleep 600`; stdout=devnull, stderr=devnull); wait=false)
+        existing = add_session!(Pluto.RemoteSession("fresh-test-node", "ready", "", 45290, "sec", "julia", proc, @async(sleep(600)), false, false))
+        try
+            # Start a fresh session with a host that won't reach SSH; immediately check state before it finishes
+            r1 = Pluto.open_remote_session!("fresh-test-node"; fresh=true)
+            @test existing.cancelled
+            @test !haskey(Pluto._read_known_remotes(), "fresh-test-node")
+            @test r1 !== existing
+            @test r1.fresh
+            # Double-clicking Fresh install while already running reuses the in-flight fresh session
+            if r1.state ∉ ("ready", "error") && r1.task !== nothing && !istaskdone(r1.task)
+                r2 = Pluto.open_remote_session!("fresh-test-node"; fresh=true)
+                @test r2 === r1
+            end
+        finally
+            Pluto.cancel_remote_session!("fresh-test-node")
+            try kill(proc) catch end
+        end
+    end
+end
+

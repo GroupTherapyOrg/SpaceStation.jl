@@ -698,11 +698,18 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
         fetch(`./api/v1/remote/config?connect_timeout=${encodeURIComponent(ssh_timeout)}`, { method: "POST" }).catch(() => {})
     }, [ssh_timeout])
 
-    const connect_remote = useCallback(async (host) => {
+    const connect_remote = useCallback(async (host, { fresh = false } = {}) => {
         // everything happens server-side, idempotently: reuse a live tunnel/server, bootstrap only on first contact
+        // (with `fresh: true`, drop any cached connection, pull/reinstall SpaceStation, restart that node's server, and connect fresh)
         cancelled_hosts.current.delete(host) // a fresh attempt clears any earlier cancel
+        if (fresh) {
+            set_hosts((hs) => hs.filter((h) => h.host !== host))
+            set_running((rs) => rs.filter((w) => !(w.kind === "remote" && w.host === host)))
+            if (browsed_host.current === host) void browse_ref.current?.(null, { host: null })
+        }
         try {
-            let status = await get_json(`./api/v1/remote/open?host=${encodeURIComponent(host)}`, { method: "POST" })
+            const fresh_param = fresh ? "&fresh=1" : ""
+            let status = await get_json(`./api/v1/remote/open?host=${encodeURIComponent(host)}${fresh_param}`, { method: "POST" })
             set_remote_states((s) => ({ ...s, [host]: status }))
             while (status.state !== "ready" && status.state !== "error") {
                 await new Promise((r) => setTimeout(r, 1500))
@@ -722,6 +729,19 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
             set_remote_states((s) => ({ ...s, [host]: { state: "error", detail: String(e), url: null } }))
         }
     }, [])
+    const fresh_install_remote = useCallback(
+        async (host) => {
+            if (
+                !(await ask_confirm(
+                    `Fresh install SpaceStation on ${host}?\n\nThis pulls the latest SpaceStation from GitHub, stops any existing SpaceStation server on ${host} (including open notebooks and terminals inside it), and launches a fresh server. Files on disk and cluster jobs stay untouched.`,
+                    { action: "Fresh install" }
+                ))
+            )
+                return
+            await connect_remote(host, { fresh: true })
+        },
+        [connect_remote]
+    )
     const browse_on_ref = useRef(/** @type {((host: String) => void)?} */ (null))
 
     // Cancel / dismiss / disconnect a remote: stop polling, tell the server to bail + drop it, clear the UI.
@@ -1226,12 +1246,19 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
                                             ${ssh_hosts.includes(h.host) ? html`<button class="text-button" onClick=${() => connect_remote(h.host)}>Reconnect</button>` : null}`}
                                   ${ssh_hosts.includes(h.host)
                                       ? html`<button
-                                            class="text-button"
-                                            title=${`Close the connection to ${h.host}. Its workspaces and whatever runs in them keep going there.`}
-                                            onClick=${() => cancel_remote(h.host)}
-                                        >
-                                            Disconnect
-                                        </button>`
+                                                class="text-button"
+                                                title=${`Pull the latest SpaceStation on ${h.host}, stop any existing SpaceStation server there, and launch fresh.`}
+                                                onClick=${() => fresh_install_remote(h.host)}
+                                            >
+                                                Fresh install
+                                            </button>
+                                            <button
+                                                class="text-button"
+                                                title=${`Close the connection to ${h.host}. Its workspaces and whatever runs in them keep going there.`}
+                                                onClick=${() => cancel_remote(h.host)}
+                                            >
+                                                Disconnect
+                                            </button>`
                                       : null}
                               </li>`
                           )}
@@ -1246,15 +1273,36 @@ const WorkspaceOpener = ({ on_cancel, tunneled }) => {
                                         ? html`<div class="ws-open inert">${body}</div>`
                                         : html`<button class="ws-open" title=${`Open a workspace on ${h}`} onClick=${() => connect_remote(h)}>${body}</button>`}
                                   ${st == null
-                                      ? html`<span class="row-hint">Connect</span>`
+                                      ? html`<span class="row-hint">Connect</span>
+                                            <button
+                                                class="text-button"
+                                                title=${`Pull the latest SpaceStation on ${h}, stop any existing SpaceStation server there, and launch fresh.`}
+                                                onClick=${() => fresh_install_remote(h)}
+                                            >
+                                                Fresh install
+                                            </button>`
                                       : st.state === "ready"
                                         ? html`<span class="ws-state"><span class="dot ok"></span>Connected</span>
+                                              <button
+                                                  class="text-button"
+                                                  title=${`Pull the latest SpaceStation on ${h}, stop any existing SpaceStation server there, and launch fresh.`}
+                                                  onClick=${() => fresh_install_remote(h)}
+                                              >
+                                                  Fresh install
+                                              </button>
                                               <button class="text-button" title=${`Close the tunnel to ${h}. Its server and whatever runs on it keep going.`} onClick=${() => cancel_remote(h)}>
                                                   Disconnect
                                               </button>`
                                         : st.state === "error"
                                           ? html`<span class="ws-state"><span class="dot bad"></span>Could not connect</span>
                                                 <button class="text-button" onClick=${() => connect_remote(h)}>Try again</button>
+                                                <button
+                                                    class="text-button"
+                                                    title=${`Pull the latest SpaceStation on ${h}, stop any existing SpaceStation server there, and launch fresh.`}
+                                                    onClick=${() => fresh_install_remote(h)}
+                                                >
+                                                    Fresh install
+                                                </button>
                                                 <button class="icon-button" title="Dismiss" aria-label="Dismiss" onClick=${() => cancel_remote(h)}><svg class="ico" aria-hidden="true"><use href="#i-close" /></svg></button>`
                                           : html`<span class="ws-state"><span class="spinner"></span>${state_label(st)} · ${time}</span>
                                                 <button class="text-button" onClick=${() => cancel_remote(h)}>Cancel</button>`}

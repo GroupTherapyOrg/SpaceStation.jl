@@ -31,7 +31,10 @@ mutable struct RemoteSession
     tunnel::Union{Base.Process,Nothing}
     task::Union{Task,Nothing}
     cancelled::Bool # set by the UI to abort an in-flight connect (the connect task checks it and bails)
+    fresh::Bool     # set by an explicit "Fresh install" click: bypass quick reconnect, reinstall and restart this node's server
 end
+RemoteSession(host, state, detail, local_port, secret, julia, tunnel, task, cancelled) =
+    RemoteSession(host, state, detail, local_port, secret, julia, tunnel, task, cancelled, false)
 
 const REMOTE_SESSIONS = Dict{String,RemoteSession}()
 const REMOTE_SESSIONS_LOCK = ReentrantLock()
@@ -879,16 +882,16 @@ _version_dir_sh(commit::AbstractString) = (@assert _valid_commit(commit); "\"\$H
 # Which version a hub started now would run, made ready to install: what `origin` has when the node
 # can reach it; without a network the newest version that is installed here; failing that, what the
 # clone holds. Additive, so it needs no "is anything busy" check: it writes a new directory or nothing.
-_prepare_version_script(; branch::AbstractString=REMOTE_FORK_BRANCH) = _NODE_BUSY_SH * _NODE_VERSIONS_SH * "branch=$(_shquote(String(branch)))\n" * raw"""
+_prepare_version_script(; branch::AbstractString=REMOTE_FORK_BRANCH, force::Bool=false) = _NODE_BUSY_SH * _NODE_VERSIONS_SH * "branch=$(_shquote(String(branch)))\nforce=$(force ? 1 : 0)\n" * raw"""
 [ -d "$ss_clone/.git" ] || { echo __NOCLONE__; exit 0; }
 # what `origin` has now: asked over the network, nothing in the clone is written (or locked) for it
 want=$(git -C "$ss_clone" ls-remote origin "refs/heads/$branch" 2>/dev/null | cut -f1)
 case "$want" in *[!0-9a-f]*) want="" ;; esac
 fresh=1
 if [ "${SPACESTATION_NODE_VERSIONS:-1}" = 0 ]; then
-    # the old arrangement: the clone moves, and only while nothing on this node is busy
+    # the old arrangement: the clone moves, and only while nothing on this node is busy (unless forced)
     [ -n "$want" ] || fresh=0
-    if [ -n "$want" ] && [ "$want" != "$(git -C "$ss_clone" rev-parse HEAD 2>/dev/null)" ] && ! node_busy; then
+    if [ -n "$want" ] && [ "$want" != "$(git -C "$ss_clone" rev-parse HEAD 2>/dev/null)" ] && { [ "$force" = 1 ] || ! node_busy; }; then
         git -C "$ss_clone" fetch --depth 1 origin "$branch" >/dev/null 2>&1 && git -C "$ss_clone" reset --hard FETCH_HEAD >/dev/null 2>&1
     fi
     want=$(git -C "$ss_clone" rev-parse HEAD 2>/dev/null)
@@ -925,7 +928,7 @@ function _parse_prepared_version(out::AbstractString)::PreparedVersion
     (state=state, commit="", fresh=false, installed=false)
 end
 
-_prepare_remote_version(host::String)::PreparedVersion = _parse_prepared_version(_ssh_try(host, _prepare_version_script())[2])
+_prepare_remote_version(host::String; force::Bool=false)::PreparedVersion = _parse_prepared_version(_ssh_try(host, _prepare_version_script(; force))[2])
 
 # The slow step of an install, DETACHED on the node (nohup + pidfile + log): it survives connection
 # drops and local restarts, and the connect only polls for the marker. An install of the same version
@@ -995,6 +998,52 @@ _retire_idle_servers_script(target::AbstractString)::String = _NODE_BUSY_SH * "t
         kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
     done
     echo __RETIRED__
+    """
+
+# Stop every SpaceStation server recorded on THIS node (hub and workspace children), regardless of
+# open notebooks or terminals. Used only by an explicit "Fresh install" click, and only after the
+# target version has been prepared. Strictly node-matched so sibling nodes sharing $HOME are never
+# touched, and verifies /ping + secret (or process command line) before signalling so a recycled
+# PID in a stale file is never harmed.
+_stop_node_servers_script()::String = _NODE_BUSY_SH * raw"""
+    me=$(hostname)
+    nd=$(cat "$HOME/.spacestation/nodedir-$me" 2>/dev/null)
+    has_curl=0; command -v curl >/dev/null 2>&1 && has_curl=1
+    for f in ${nd:+"$nd"/state/pluto/servers/*.json} "$HOME"/.local/state/pluto/servers/*.json; do
+        [ -e "$f" ] || continue
+        p=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$f")
+        pid=$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$f")
+        node=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' "$f")
+        s=$(sed -n 's/.*"secret": *"\([^"]*\)".*/\1/p' "$f")
+        [ -n "$node" ] && [ "$node" != "$me" ] && continue
+        live=0
+        if [ -n "$p" ] && [ "$(http_status "$p" /ping)" = 200 ]; then
+            case "$(http_status "$p" "/api/v1/config?secret=$s")" in
+                401|403) ;; # stale file from an earlier server on this port: leave whatever owns the port alone
+                *) live=1 ;;
+            esac
+        elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -o args= -p "$pid" 2>/dev/null | grep -q SpaceStation; then
+            live=1
+        fi
+        # remove both copies of this server's record (node-local and shared home) when the pid matches
+        if [ -n "$pid" ]; then
+            for g in "$f" "$HOME/.local/state/pluto/servers/${f##*/}" ${nd:+"$nd/state/pluto/servers/${f##*/}"}; do
+                [ "$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$g" 2>/dev/null)" = "$pid" ] && rm -f "$g"
+            done
+        else
+            rm -f "$f"
+        fi
+        [ "$live" = 1 ] || continue
+        if [ "$has_curl" = 1 ] && [ -n "$p" ] && [ -n "$s" ]; then
+            printf 'url = "http://127.0.0.1:%s/api/v1/shutdown?secret=%s"\nrequest = "POST"\n' "$p" "$s" | curl -fsS -m 5 -o /dev/null -K - 2>/dev/null
+        fi
+        [ -n "$pid" ] || continue
+        for i in 1 2 3 4 5 6 7 8; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+        kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null
+        for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+    done
+    echo __STOPPED__
     """
 
 # The UI can cancel an in-flight connect. The connect task can't be interrupted mid-`_ssh_run`, but it
@@ -1184,6 +1233,7 @@ function _mark_remote_ready!(r::RemoteSession, local_port::Integer, remote_port:
     catch
         false
     end
+    r.fresh = false
     r.state = "ready"
     r.detail = hosted ? "connected — its workspaces open here" : "connected — the workspace runs on $(r.host)"
     # remembered for the next connect: see "the server we used last time". (A reconnect through this
@@ -1267,7 +1317,7 @@ packages installed, and loading. Returns its commit, or `nothing` with `r.state`
 what went wrong (or that the connect was cancelled). Everything here ADDS to the node: nothing a
 running server uses is changed, so it is safe to do in front of one.
 """
-function _ready_remote_version!(r::RemoteSession, prep::PreparedVersion)::Union{Nothing,String}
+function _ready_remote_version!(r::RemoteSession, prep::PreparedVersion; force::Bool=false)::Union{Nothing,String}
     if prep.state == :noclone
         r.state = "installing"
         r.detail = "first-time setup on $(r.host): cloning SpaceStation (a minute or two)"
@@ -1282,7 +1332,7 @@ function _ready_remote_version!(r::RemoteSession, prep::PreparedVersion)::Union{
             return nothing
         end
         _remote_bail(r) && return nothing
-        prep = _prepare_remote_version(r.host)
+        prep = _prepare_remote_version(r.host; force)
     end
     if prep.state != :ok
         r.state = "error"
@@ -1292,7 +1342,7 @@ function _ready_remote_version!(r::RemoteSession, prep::PreparedVersion)::Union{
         return nothing
     end
     commit = prep.commit
-    installed = prep.installed
+    installed = !force && prep.installed
     # The marker only says that an earlier instantiate completed. On HPC systems DEPOT_PATH is
     # commonly shared across nodes, and an artifact can later be garbage-collected, partially
     # written, or otherwise disappear while the marker remains. Validate the thing we actually
@@ -1310,7 +1360,7 @@ function _ready_remote_version!(r::RemoteSession, prep::PreparedVersion)::Union{
     end
     if !installed
         r.state = "installing"
-        occursin("repairing", r.detail) || (r.detail = "installing SpaceStation on $(r.host)")
+        occursin("repairing", r.detail) || (r.detail = (force && prep.installed) ? "reinstalling SpaceStation on $(r.host)" : "installing SpaceStation on $(r.host)")
         ok, out = _ssh_try(r.host, _install_version_script(r.julia, commit))
         if !ok || !(occursin("__LAUNCHED__", out) || occursin("__ATTACHED__", out))
             r.state = "error"
@@ -1461,7 +1511,7 @@ end
 function _remote_connect_task!(r::RemoteSession)
     try
         _remote_bail(r) && return
-        _reconnect_known_remote!(r) && return
+        r.fresh || (_reconnect_known_remote!(r) && return)
         _remote_bail(r) && return
         r.state = "connecting"
         r.detail = "reaching $(r.host) with your SSH keys"
@@ -1484,11 +1534,11 @@ function _remote_connect_task!(r::RemoteSession)
         end
 
         r.state = "checking"
-        r.detail = "looking for a running SpaceStation on $(r.host)"
+        r.detail = r.fresh ? "checking latest SpaceStation version on $(r.host)" : "looking for a running SpaceStation on $(r.host)"
         # Which version a hub started now would run: what `main` is, exported to a directory of its own
         # if it is not there yet. This changes nothing that runs (see "installed versions"), so it needs
         # no look at what is busy, here or on any other node that shares this home.
-        prep = _prepare_remote_version(r.host)
+        prep = _prepare_remote_version(r.host; force=r.fresh)
         prep.state == :unknown && return _remote_unanswered!(r, "the SpaceStation installation")
         # The scan is an SSH round trip through whatever ProxyJump the node sits behind. When it
         # fails we know nothing about the node — and "nothing" must not become "no server", or the
@@ -1504,9 +1554,12 @@ function _remote_connect_task!(r::RemoteSession)
         # is, on its own version, and is replaced the next time it is found idle. And only when the
         # version is known to be the newest (`fresh`): a node that could not reach `origin` this time
         # must not take a newer server down for an older one.
+        # An explicit "Fresh install" (`r.fresh`) always prepares/reinstalls the target version and
+        # restarts this node's server onto it once ready.
         outdated = remote !== nothing && remote.status == :live && scan.idle && prep.state == :ok && prep.fresh && remote.commit != prep.commit
+        replace = outdated || r.fresh
 
-        if remote === nothing || outdated
+        if remote === nothing || replace
             # find julia (absolute path) — checks PATH, juliaup, ~/.local/bin, and an interactive shell (for module/.bashrc setups)
             r.julia = _find_remote_julia(r.host)
             commit = if isempty(r.julia)
@@ -1516,14 +1569,22 @@ function _remote_connect_task!(r::RemoteSession)
             else
                 # The new version is made ready BEFORE anything running is stopped: if it cannot be
                 # installed (no network for its packages, a damaged depot), the server that works stays.
-                _ready_remote_version!(r, prep)
+                _ready_remote_version!(r, prep; force=r.fresh)
             end
             _remote_bail(r) && return
             if commit === nothing
-                outdated || return # nothing is running here to fall back to: r.detail says what went wrong
+                (outdated && !r.fresh) || return # nothing running, or explicit fresh install failed: r.detail says what went wrong
                 @info "SpaceStation: keeping the server already running on $(r.host): the current version could not be prepared there" detail = r.detail
             else
-                if outdated
+                if r.fresh
+                    r.state = "checking"
+                    r.detail = "stopping existing SpaceStation servers on $(r.host) for fresh launch"
+                    _ssh_try(r.host, _stop_node_servers_script())
+                    scan = _scan_remote(r.host)
+                    scan.scanned || return _remote_unanswered!(r, "for a running SpaceStation server")
+                    remote = _choose_remote_server(scan.cands, r.secret)
+                    _remote_bail(r) && return
+                elseif outdated
                     r.state = "checking"
                     r.detail = "updating SpaceStation on $(r.host) to the latest version"
                     _ssh_try(r.host, _retire_idle_servers_script(commit))
@@ -1570,21 +1631,57 @@ function close_all_remote_tunnels()
     end
 end
 
-"Get-or-create the remote session for a host; idempotent — a live tunnel is reused, a dead one restarted."
-function open_remote_session!(host::String)::RemoteSession
-    lock(REMOTE_SESSIONS_LOCK) do
+"Get-or-create the remote session for a host; idempotent — a live tunnel is reused, a dead one restarted. With `fresh=true`, drops any cached connection, pulls and reinstalls SpaceStation, restarts the server on that node, and connects fresh."
+function open_remote_session!(host::String; fresh::Bool=false)::RemoteSession
+    old = lock(REMOTE_SESSIONS_LOCK) do
         r = get(REMOTE_SESSIONS, host, nothing)
         if r !== nothing
-            # `:busy` counts as alive: a stalled server behind a working tunnel is not a reason to
-            # rebuild anything (see _probe_port), least of all from a Connect click during the stall.
-            if r.state == "ready" && r.tunnel !== nothing && !process_exited(r.tunnel) && _probe_port(r.local_port) != :dead
-                return r # alive: nothing to repeat
-            end
-            if r.state ∉ ("ready", "error") && r.task !== nothing && !istaskdone(r.task)
-                return r # already connecting
+            if fresh
+                if r.fresh && r.state ∉ ("ready", "error") && r.task !== nothing && !istaskdone(r.task)
+                    return r # already running a fresh install for this host
+                end
+            else
+                # `:busy` counts as alive: a stalled server behind a working tunnel is not a reason to
+                # rebuild anything (see _probe_port), least of all from a Connect click during the stall.
+                if r.state == "ready" && r.tunnel !== nothing && !process_exited(r.tunnel) && _probe_port(r.local_port) != :dead
+                    return r # alive: nothing to repeat
+                end
+                if r.state ∉ ("ready", "error") && r.task !== nothing && !istaskdone(r.task)
+                    return r # already connecting
+                end
             end
         end
-        r = RemoteSession(host, "connecting", "", 0, "", "", nothing, nothing, false)
+        if fresh
+            r !== nothing && (r.cancelled = true)
+            delete!(REMOTE_SESSIONS, host)
+            delete!(TUNNEL_AUTH_CHECKED, host)
+            delete!(TUNNEL_DENIED_STREAK, host)
+            delete!(TUNNEL_DEAD_STREAK, host)
+            delete!(TUNNEL_RETRY, host)
+            return r
+        end
+        r = RemoteSession(host, "connecting", "", 0, "", "", nothing, nothing, false, false)
+        r.task = @asynclog _remote_connect_task!(r)
+        REMOTE_SESSIONS[host] = r
+        return r
+    end
+    fresh || return old
+    if old !== nothing && old.fresh && !old.cancelled
+        return old
+    end
+    host_disconnected!(host)
+    if old !== nothing
+        _kill_tunnel!(old)
+        old.local_port > 0 && remove_collab_registry_file(old.local_port)
+        _stop_placeholder!(host)
+    end
+    _set_known_remote!(host, nothing)
+    lock(REMOTE_SESSIONS_LOCK) do
+        cur = get(REMOTE_SESSIONS, host, nothing)
+        if cur !== nothing && cur.fresh && cur.state ∉ ("ready", "error") && cur.task !== nothing && !istaskdone(cur.task)
+            return cur
+        end
+        r = RemoteSession(host, "connecting", "starting fresh install on $(host)", 0, "", "", nothing, nothing, false, true)
         r.task = @asynclog _remote_connect_task!(r)
         REMOTE_SESSIONS[host] = r
         return r
@@ -1775,6 +1872,7 @@ function _supervise_tunnels_once(; auth=_tunnel_auth)
             delete!(TUNNEL_DEAD_STREAK, host) # the rebuilt tunnel starts with a clean record
             # only start a rebuild if one is not already running for this host
             if r.task === nothing || istaskdone(r.task)
+                r.fresh = false # watchdog reconnects are never destructive fresh installs
                 r.task = @asynclog _remote_connect_task!(r)
             end
         end
@@ -1859,7 +1957,8 @@ function register_collab_remote!(router, session::ServerSession)
         # …). The rest of the charset already excludes '=' , '/' and space, so no option that needs
         # an argument can be smuggled; this closes the last argv-injection foothold.
         (occursin(r"^[A-Za-z0-9._@-]+$", host) && !startswith(host, "-")) || return _api_error(400, "invalid host name", false)
-        r = open_remote_session!(host)
+        fresh = get(query, "fresh", "") ∈ ("1", "true")
+        r = open_remote_session!(host; fresh)
         HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"], remote_status_json(r))
     end
     HTTP.register!(router, "POST", "/api/v1/remote/open", serve_remote_open)
