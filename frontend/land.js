@@ -245,6 +245,9 @@ const copy_text = async (text) => {
 }
 
 const is_mac = navigator.platform.toUpperCase().includes("MAC")
+// The keys that close the tab in front (see handle_tab_keys): the browser's own, which only some
+// browsers hand to a page, and the one that reaches it in any browser.
+const close_tab_keys = is_mac ? "⌘W or Ctrl+W" : "Ctrl+W or Alt+W"
 
 /** A menu at the pointer (or under a button). `items`: {label, icon?, keys?, danger?, disabled?, run}
  *  or "-" for a rule. Closes on a choice, Escape, a press outside, a scroll or a resize. */
@@ -2171,16 +2174,17 @@ const Land = () => {
         })
     }, [])
 
-    // ---- Tab switching from the keyboard (issue #29) ----
+    // ---- Tab switching and closing from the keyboard (issue #29) ----
     // The conventions every browser, VS Code and iTerm share: ⌘⇧[ / ⌘⇧] and ⌘⌥← / ⌘⌥→ on macOS,
     // Ctrl+PageUp / Ctrl+PageDown and Ctrl+Tab / Ctrl+Shift+Tab everywhere, ⌘/Ctrl+1…8 for the
-    // Nth tab and ⌘/Ctrl+9 for the last. They cycle the strip as shown: notebooks and files in
+    // Nth tab and ⌘/Ctrl+9 for the last; Ctrl+W (and Cmd+W or Alt+W) closes the tab in front. They cycle the strip as shown: notebooks and files in
     // order, then the terminal when it is docked as a tab. The handler runs in the CAPTURE phase on
     // the hub window and, because the notebook frames are same-origin documents that never bubble
     // keys up here, on each frame's window as it loads (`attach_tab_keys`) — so the chord works with
     // a cell, a file, the sidebar or the terminal focused. None of it collides with Pluto's own
     // bindings (cell folding is ⌘⌥[ on macOS and Ctrl+Shift+[ elsewhere) or with xterm.
     const toggle_terminal_ref = useRef(/** @type {(() => void)?} */ (null))
+    const close_tab_ref = useRef(/** @type {((id: String) => void)?} */ (null))
     const tab_keys_ref = useRef({ tabs: /** @type {Array<{id: String}>} */ ([]), active: /** @type {String?} */ (null), terminal_tab: false })
     const handle_tab_keys = useCallback((/** @type {KeyboardEvent} */ e) => {
         if (e.defaultPrevented || e.isComposing) return
@@ -2197,6 +2201,25 @@ const Land = () => {
             e.preventDefault()
             if (tab_keys_ref.current.active?.startsWith("file:")) window.dispatchEvent(new Event("spacestation:save-file"))
             return
+        }
+        // Close the tab in front, as its × does (the terminal's tab hides the terminal). On macOS:
+        // Cmd+W anywhere, Ctrl+W outside a terminal. Elsewhere: Ctrl+W or Alt+W outside a terminal.
+        // In a terminal, Ctrl+W and Alt+W go to the shell (delete a word, Meta-W). There are two keys
+        // because a browser usually keeps its own close-tab key (Cmd+W on macOS, Ctrl+W elsewhere) and
+        // hands it to the page only in an installed-app window or when configured to; the other one
+        // reaches the page in any browser tab. Alt+W is JupyterLab's key; macOS uses Ctrl+W instead,
+        // because there Option with a letter types a character.
+        if (!e.shiftKey && (e.altKey ? e.code === "KeyW" : e.key.toLowerCase() === "w")) {
+            const in_terminal = /** @type {any} */ (e.target)?.closest?.(".xterm") != null
+            const primary = mod && !e.altKey
+            const second = mac ? e.ctrlKey && !e.metaKey && !e.altKey : e.altKey && !e.ctrlKey && !e.metaKey
+            const id = tab_keys_ref.current.active
+            if (id != null && ((primary && (mac || !in_terminal)) || (second && !in_terminal))) {
+                e.preventDefault()
+                e.stopPropagation()
+                close_tab_ref.current?.(id)
+                return
+            }
         }
         let move = 0
         let jump = -1
@@ -3107,7 +3130,7 @@ const Land = () => {
         const at = tabs.findIndex((x) => x.id === t.id)
         const is_running = t.kind !== "file" && running.some((nb) => nb.notebook_id === t.id)
         open_menu(e.clientX, e.clientY, [
-            { label: "Close", icon: "i-close", run: () => close_tab(t.id) },
+            { label: "Close", icon: "i-close", keys: close_tab_keys, run: () => close_tab(t.id) },
             { label: "Close the others", run: () => close_tabs(tabs.filter((x) => x.id !== t.id).map((x) => x.id)), disabled: tabs.length < 2 },
             { label: "Close the ones to the right", run: () => close_tabs(tabs.slice(at + 1).map((x) => x.id)), disabled: at < 0 || at === tabs.length - 1 },
             "-",
@@ -3216,6 +3239,7 @@ const Land = () => {
         set_terminal_open(false)
         set_active((a) => (a === "__terminal__" ? null : a))
     }
+    close_tab_ref.current = (id) => (id === "__terminal__" ? hide_terminal() : close_tab(id))
     // a shell that ends takes its tab with it; the last one takes the panel
     const on_terminal_exit = useCallback(
         (tid) => {
@@ -3694,7 +3718,7 @@ const Land = () => {
                                         </button>
                                         <button
                                             class="close"
-                                            title=${t.kind === "file" ? "Close" : "Close the tab. The notebook keeps running."}
+                                            title=${t.kind === "file" ? `Close (${close_tab_keys})` : `Close the tab (${close_tab_keys}). The notebook keeps running.`}
                                             aria-label=${`Close ${basename(t.path)}`}
                                             onClick=${() => close_tab(t.id)}
                                         >
@@ -3707,7 +3731,7 @@ const Land = () => {
                                           <button class="title" role="tab" aria-selected=${active === "__terminal__"} title="Terminal" onClick=${() => set_active("__terminal__")}>
                                               <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg><span class="tab-name">Terminal</span>
                                           </button>
-                                          <button class="close" title="Hide the terminal. Its shells keep running." aria-label="Hide the terminal" onClick=${hide_terminal}>
+                                          <button class="close" title=${`Hide the terminal (${close_tab_keys}). Its shells keep running.`} aria-label="Hide the terminal" onClick=${hide_terminal}>
                                               <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
                                           </button>
                                       </div>`
