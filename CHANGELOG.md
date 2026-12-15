@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.13.0](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.4...v0.13.0) (2026-12-15)
+
+### Features
+
+* built-in file viewers for PDFs, images, media, fonts, tables, Markdown, HTML, JSON, and binary files with zero added dependencies
+  * clicking a PDF, PNG, JPEG, GIF, WebP, AVIF, BMP, ICO, SVG, video, audio, or font file in the workspace tree now opens a native viewer directly in a SpaceStation tab instead of failing with "not a UTF-8 text file"
+  * PDFs render through the browser's built-in PDF engine with native search, zoom, page navigation, print, reload, open-in-tab, and download actions
+  * raster images and SVGs support smooth zoom (`-`, `+`, `Fit`, `1:1`, double-click toggle, `Alt+wheel`), drag-to-pan, and a checkerboard, light, or dark backdrop toggle for transparent figures
+  * CSV and TSV files open as sortable, filterable tables with sticky headers, row numbers, numeric column sorting, and pagination, with a one-click `Table` / `Source` switch
+  * Markdown files open in a rendered preview with GitHub-flavored tables, task lists, code blocks with copy buttons, and automatic resolution of relative workspace images, plus a `Preview` / `Source` switch
+  * SVG, HTML, and JSON files offer a two-mode switch (`Preview` / `Source` for SVG and HTML, `Source` / `Tree` for JSON). HTML previews run inside a strictly sandboxed iframe (`sandbox="allow-scripts"`) isolated from SpaceStation's origin and cookies
+  * audio and video files stream through HTTP byte-range (`206 Partial Content`) responses with conditional `ETag` caching (`304 Not Modified`), working locally, through file helpers, and over remote SSH proxies
+  * unrecognized binary files display a summary card with file size, MIME type, download, and reload actions
+  * all viewer components live in a lazy-loaded module so plain code tabs and initial workspace startup stay fast
+* keyboard shortcuts to close the active tab ([#167](https://github.com/GroupTherapyOrg/SpaceStation.jl/pull/167))
+  * on macOS, `⌘W` works anywhere and `Ctrl+W` works outside the terminal. On Windows and Linux, `Ctrl+W` and `Alt+W` work outside the terminal
+  * works from a notebook cell, an open file, or the sidebar, while leaving `Ctrl+W` and `Alt+W` untouched inside the terminal shell
+  * respects open modal dialogs so holding or repeating the shortcut does not close tabs behind a confirmation prompt
+
 ## [0.12.4](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.12.3...v0.12.4) (2026-12-15)
 
 ### Bug Fixes
