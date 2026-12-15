@@ -2837,20 +2837,42 @@ const Land = () => {
 
     // A strip with more tabs than fit fades out at the side that has more. The strip has no
     // scrollbar (it would take a third of its height), so nothing else says there are more.
+    // Keep the active tab inside its own strip by adjusting strip.scrollLeft directly — never
+    // Element.scrollIntoView(), which also pans the browser's visual viewport when the user is
+    // zoomed into a notebook.
     const tab_strip_ref = useRef(/** @type {HTMLElement?} */ (null))
     const terminal_strip_ref = useRef(/** @type {HTMLElement?} */ (null))
+    const mark_strip_overflow = useCallback((/** @type {HTMLElement?} */ strip) => {
+        if (strip == null) return
+        strip.classList.toggle("more-before", strip.scrollLeft > 2)
+        strip.classList.toggle("more-after", strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2)
+    }, [])
+    const scroll_tab_into_strip = useCallback((/** @type {HTMLElement?} */ strip) => {
+        if (strip == null || strip.scrollWidth <= strip.clientWidth + 1) return
+        const tab = strip.querySelector(".tab.active")
+        if (tab == null) return
+        const s = strip.getBoundingClientRect()
+        const t = tab.getBoundingClientRect()
+        if (s.width <= 0) return
+        const scale = strip.clientWidth / s.width
+        if (t.left < s.left - 1) strip.scrollLeft -= (s.left - t.left) * scale
+        else if (t.right > s.right + 1) strip.scrollLeft += (t.right - s.right) * scale
+    }, [])
+    const terminal_mounted = terminal_ever_opened.current
     useEffect(() => {
         const undo = [tab_strip_ref.current, terminal_strip_ref.current].map((strip) => {
             if (strip == null) return () => {}
-            const mark = () => {
-                strip.classList.toggle("more-before", strip.scrollLeft > 2)
-                strip.classList.toggle("more-after", strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2)
-            }
+            const mark = () => mark_strip_overflow(strip)
             mark()
             strip.addEventListener("scroll", mark, { passive: true })
             // a strip that gets narrower keeps the open tab in sight
+            let prev_width = strip.clientWidth
             const ro = new ResizeObserver(() => {
-                strip.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+                const w = strip.clientWidth
+                if (w !== prev_width) {
+                    prev_width = w
+                    if (w > 0) scroll_tab_into_strip(strip)
+                }
                 mark()
             })
             ro.observe(strip)
@@ -2860,7 +2882,21 @@ const Land = () => {
             }
         })
         return () => undo.forEach((f) => f())
-    })
+    }, [terminal_mounted, terminal_dock, terminal_open, no_workspace, show_opener, mark_strip_overflow, scroll_tab_into_strip])
+
+    useEffect(() => {
+        mark_strip_overflow(tab_strip_ref.current)
+        mark_strip_overflow(terminal_strip_ref.current)
+    }, [tabs, active, terminals, active_terminal, sidebar_hidden, terminal_open, terminal_dock, mark_strip_overflow])
+
+    useEffect(() => {
+        if (active_terminal == null) return
+        const frame = requestAnimationFrame(() => {
+            scroll_tab_into_strip(terminal_strip_ref.current)
+            mark_strip_overflow(terminal_strip_ref.current)
+        })
+        return () => cancelAnimationFrame(frame)
+    }, [active_terminal, scroll_tab_into_strip, mark_strip_overflow])
 
     // What is in front has the keyboard, and its tab is in view. Without this a click on a file left
     // the keys on the tree, and a chord that switched tabs from inside a notebook left them inside
@@ -2868,14 +2904,15 @@ const Land = () => {
     useEffect(() => {
         if (active == null) return
         const frame = requestAnimationFrame(() => {
-            document.querySelector("#tabs .tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+            scroll_tab_into_strip(tab_strip_ref.current)
+            mark_strip_overflow(tab_strip_ref.current)
             if (document.querySelector("dialog[open], .land-menu.context") != null) return
             const front = document.querySelector("#frames > .active")
             if (front instanceof HTMLIFrameElement) front.contentWindow?.focus()
-            else front?.querySelector(".cm-content, .xterm-helper-textarea")?.focus()
+            else front?.querySelector(".cm-content, .xterm-helper-textarea")?.focus({ preventScroll: true })
         })
         return () => cancelAnimationFrame(frame)
-    }, [active])
+    }, [active, scroll_tab_into_strip, mark_strip_overflow])
 
     // A notebook frame asks to be closed: its session is gone (the editor's "Close tab"), or it
     // navigated to this hub and would otherwise render a whole Land inside the tab (see the bottom
@@ -3196,7 +3233,16 @@ const Land = () => {
     }
     const render_terminals = (shown) => html`
         <div class="terminal-tabs">
-            <div class="terminal-tab-scroller" role="tablist" aria-label="Terminals" ref=${terminal_strip_ref}>
+            <div
+                class="terminal-tab-scroller"
+                role="tablist"
+                aria-label="Terminals"
+                ref=${terminal_strip_ref}
+                onWheel=${(e) => {
+                    // a wheel that only goes up and down still moves along the strip (never hijack pinch-zoom / Ctrl+wheel)
+                    if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+                }}
+            >
                 ${shown_terminals.map(
                     (t) => html`<div
                         class="tab terminal-tab ${t.tid === active_terminal ? "active" : ""}"
@@ -3621,8 +3667,8 @@ const Land = () => {
                                 aria-label="Open notebooks and files"
                                 ref=${tab_strip_ref}
                                 onWheel=${(e) => {
-                                    // a wheel that only goes up and down still moves along the strip
-                                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+                                    // a wheel that only goes up and down still moves along the strip (never hijack pinch-zoom / Ctrl+wheel)
+                                    if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
                                 }}
                             >
                                 ${tabs.map(

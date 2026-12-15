@@ -649,6 +649,76 @@ await step("workspace: nothing wider than the window at 1100 px", false, async (
     const s = await scroll_report()
     expect(!s.page_wider_than_window, "the page scrolls sideways")
 })
+await step("workspace: browser pinch-zoom does not drift on refresh, tab switch, or strip resize", true, async () => {
+    // At 125% scaling (Windows default): pinch-zoom into the open notebook, trigger a focus/refresh
+    // cycle, switch tabs in an overflowing strip, and narrow the strip. The visual viewport must stay
+    // put and the tab strip must still keep its active tab in sight via scrollLeft alone.
+    try {
+        await cdp.send("Input.synthesizePinchGesture", { x: 640, y: 360, scaleFactor: 2.0, relativeSpeed: 600 })
+        await wait(250)
+        const before = await page.evaluate(() => ({
+            scale: window.visualViewport.scale,
+            left: Math.round(window.visualViewport.offsetLeft),
+            top: Math.round(window.visualViewport.offsetTop),
+        }))
+        expect(before.scale > 1.5, `did not zoom in (scale=${before.scale})`)
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await wait(900)
+        const after_refresh = await page.evaluate(() => ({
+            left: Math.round(window.visualViewport.offsetLeft),
+            top: Math.round(window.visualViewport.offsetTop),
+        }))
+        expect(
+            after_refresh.left === before.left && after_refresh.top === before.top,
+            `viewport drifted on refresh: ${JSON.stringify({ before, after_refresh })}`
+        )
+        // Force tab strip overflow and switch to the last tab while still zoomed in
+        const tab_check = await page.evaluate(async () => {
+            const s = document.querySelector("#tabs .tab-scroller")
+            if (!s) return { ok: false, reason: "no tab strip" }
+            const tabs = [...s.querySelectorAll(".tab")]
+            if (tabs.length < 2) return { ok: false, reason: "fewer than 2 tabs" }
+            s.style.maxWidth = "130px"
+            s.scrollLeft = 0
+            // Switch to the first tab, then the last tab so the last tab starts clipped on the right
+            tabs[0].querySelector("button.title")?.click()
+            await new Promise((r) => setTimeout(r, 150))
+            tabs[tabs.length - 1].querySelector("button.title")?.click()
+            await new Promise((r) => setTimeout(r, 200))
+            const active = s.querySelector(".tab.active")
+            const sr = s.getBoundingClientRect()
+            const tr = active.getBoundingClientRect()
+            const active_visible = tr.left >= sr.left - 2 && tr.right <= sr.right + 2
+            const scrolled_right = s.scrollLeft > 0
+            // Ctrl+wheel (pinch-zoom / Ctrl+wheel zoom) must not hijack strip scroll
+            const before_ctrl = s.scrollLeft
+            s.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, ctrlKey: true, bubbles: true }))
+            const ctrl_ignored = s.scrollLeft === before_ctrl
+            s.style.maxWidth = ""
+            return {
+                ok: true,
+                active_visible,
+                scrolled_right,
+                ctrl_ignored,
+                left: Math.round(window.visualViewport.offsetLeft),
+                top: Math.round(window.visualViewport.offsetTop),
+            }
+        })
+        expect(tab_check.ok && tab_check.active_visible && tab_check.scrolled_right, `tab strip did not reveal active tab: ${JSON.stringify(tab_check)}`)
+        expect(tab_check.ctrl_ignored, `Ctrl+wheel scrolled the tab strip: ${JSON.stringify(tab_check)}`)
+        expect(
+            tab_check.left === before.left && tab_check.top === before.top,
+            `viewport drifted on overflowing tab switch: ${JSON.stringify({ before, tab_check })}`
+        )
+        return { scale: Number(before.scale.toFixed(2)), left: before.left, top: before.top }
+    } finally {
+        await page.evaluate(() => {
+            const s = document.querySelector("#tabs .tab-scroller")
+            if (s) s.style.maxWidth = ""
+        }).catch(() => {})
+        await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 }).catch(() => {})
+    }
+})
 
 report.page_errors = errors
 report.bad_responses = [...new Set(bad)]
