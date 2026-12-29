@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.13.2](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.13.1...v0.13.2) (2026-12-28)
+
+**Recommended update:** this release has the two security fixes of Pluto.jl v1.1.2. Restart SpaceStation, and the workspaces that are open in it, after you update.
+
+### Bug Fixes
+
+* security: a website could run code on your computer while a workspace was open ([GHSA-p226-m7xj-f8p7](https://github.com/JuliaPluto/Pluto.jl/security/advisories/GHSA-p226-m7xj-f8p7))
+  * `/sample/` did not ask for the secret when the address ended in `.json`, `.js`, `.png` or the like, and the file name could contain `..`. The server of each workspace had this problem. The hub did not: it opens no notebooks itself
+  * `/sample/` now always asks for the secret, and only opens the notebooks that come with SpaceStation
+* security: on Windows, a website could read some files from your computer while SpaceStation was open ([GHSA-w33j-7vcp-p2gj](https://github.com/JuliaPluto/Pluto.jl/security/advisories/GHSA-w33j-7vcp-p2gj))
+* `station check` works in a terminal outside a workspace while a hub is running ([#168](https://github.com/GroupTherapyOrg/SpaceStation.jl/issues/168))
+  * it asked the hub, which does not read notebooks and refused. It now asks the server of the workspace the file is in, or else another workspace's server. When only a hub is running, it says to open the notebook's folder
+
+### Features
+
+* merges upstream Pluto.jl v1.1.2 (from v1.1.0). Saved notebooks now have the version line `# v1.1.2`
+* `station status` shows the first 5 lines of each output, not only the first line ([#169](https://github.com/GroupTherapyOrg/SpaceStation.jl/issues/169))
+  * an error whose first line is only its name now shows its message too. Blank lines are left out, and the number of lines not shown is given
+  * `station status --lines <n>` shows more or fewer. `station run` and `restart` show 5
+  * one very long line is cut (at 1000 characters for 5 lines). `station output` still gives all of it
+* `station figure --png` gives a PNG of a cell that shows itself as something else, such as a Plots.jl figure, which is an SVG ([#170](https://github.com/GroupTherapyOrg/SpaceStation.jl/issues/170))
+  * the notebook's process draws the cell's value as a PNG, so the cell must have run in this session. What the cell shows does not change
+  * without `--png` the image is what the cell shows, as before
+
 ## [0.13.1](https://github.com/GroupTherapyOrg/SpaceStation.jl/compare/v0.13.0...v0.13.1) (2026-12-15)
 
 ### Features

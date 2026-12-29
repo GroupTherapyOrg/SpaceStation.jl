@@ -263,6 +263,125 @@ end
     end
 end
 
+# `station check` outside a workspace's terminal took the first server that answered, and a hub
+# answers: it reads no notebook, so the check was refused (issue #168).
+@testset "station check: asks a server that can, never a hub" begin
+    if !Sys.iswindows()
+        asked = Tuple{Int,String}[]
+        serve(name) = Pluto.HTTP.serve!("127.0.0.1", 0; listenany=true, verbose=false) do request
+            path = Pluto.HTTP.URI(request.target).path
+            path == "/api/v1/notebooks" && return Pluto.HTTP.Response(200, "")
+            push!(asked, (name, path))
+            name == 1 ? Pluto.HTTP.Response(409, "a hub") : Pluto.HTTP.Response(200, ["X-SpaceStation-Check" => "ok"], "fine")
+        end
+        servers = [serve(1), serve(2), serve(3)]                          # a hub, and the servers of two workspaces
+        state, elsewhere, folder = mktempdir(), mktempdir(), mktempdir()
+        registry = mkpath(joinpath(state, "pluto", "servers"))
+        # (the names decide the order they are looked at in: the hub first, then the other workspace's)
+        record(i, hub, workspace) = write(joinpath(registry, "$(i).json"),
+            """{"pid": $(getpid()), "host": "127.0.0.1", "port": $(Pluto.HTTP.port(servers[i])), "node": "$(readchomp(`hostname`))", "secret": "s", "workspace": $(workspace), "hub": $(hub), "started_at": 1}\n""")
+        record(1, true, "null"); record(2, false, repr(elsewhere)); record(3, false, repr(folder))
+        script = joinpath(mktempdir(), "station")
+        write(script, Pluto.STATION_SCRIPT)
+        notebook = joinpath(folder, "nb.jl")
+        write(notebook, "x")
+        function check(path)
+            empty!(asked)
+            said = IOBuffer()
+            code = withenv("XDG_STATE_HOME" => state, "SPACESTATION_STATE_HOME" => nothing, "SPACESTATION_PORT" => nothing, "PLUTOSPACE_PORT" => nothing) do
+                run(pipeline(ignorestatus(`bash $script check $path`); stdout=devnull, stderr=said)).exitcode
+            end
+            code, first.(asked), String(take!(said))
+        end
+        try
+            @test check(notebook) == (0, [3], "")                         # the server of the workspace it is in
+            outside = joinpath(mktempdir(), "nb.jl")
+            write(outside, "x")
+            @test check(outside) == (0, [2], "")                          # in nobody's workspace: any that is not a hub
+            rm(joinpath(registry, "3.json"))
+            @test check(notebook) == (0, [2], "")
+            rm(joinpath(registry, "2.json"))
+            code, who, said = check(notebook)                             # only a hub: it is not asked, and what to do is said
+            @test code == 2 && isempty(who) && occursin("Open the notebook's folder in SpaceStation", said)
+            rm(joinpath(registry, "1.json"))
+            code, who, said = check(notebook)
+            @test code == 2 && occursin("no SpaceStation server on this machine answers", said)
+        finally
+            foreach(close, servers)
+        end
+    end
+end
+
+# A digest of one line often said nothing: an error's first line can be its name alone (issue #169).
+@testset "station status: the first lines of an output, not the first line" begin
+    digest = Pluto._api_output_digest
+    @test digest("20") == "20"
+    @test digest("") == ""
+    @test digest("SomeError:\n\n  what went wrong  \n") == "SomeError:\n  what went wrong"
+    @test digest(join(1:5, "\n")) == "1\n2\n3\n4\n5"
+    @test digest(join(1:6, "\n")) == "1\n2\n3\n4\n5\n… 1 more line"
+    @test digest(join(1:9, "\n"), 2) == "1\n2\n… 7 more lines"
+    @test digest("é"^3000) == "é"^1000 * "…"                              # one long line is cut too
+    @test digest("a"^1500 * "\nb\nc") == "a"^1000 * "…\n… 2 more lines"
+
+    cell = Pluto.Cell("f()\n# more")
+    cell.errored = true
+    cell.output = Pluto.CellOutput(; body=Dict{Symbol,Any}(:msg => "SomeError:\nwhat went wrong", :stacktrace => Any[]), mime=MIME"application/vnd.pluto.stacktrace+object"())
+    nb = Pluto.Notebook([cell])
+    line = "[1] $(cell.cell_id) ERRORED\n    code: f()\n    output: SomeError:"
+    @test Pluto._api_cell_text_line(nb, 1, cell) == line * "\n            what went wrong"
+    @test Pluto._api_cell_text_line(nb, 1, cell; lines=1) == line * "\n            … 1 more line"
+    @test startswith(Pluto._api_cell_text_line(nb, 1, cell; note=" (pulled in)"), "[1] $(cell.cell_id) ERRORED (pulled in)\n")
+    @test occursin("what went wrong", Pluto._api_notebook_text(nb, Pluto.ServerSession()))
+end
+
+# Plots.jl shows itself as SVG, which many who can look at an image cannot look at (issue #170).
+@testset "station figure --png: a PNG of what a cell shows as something else" begin
+    session = Pluto.ServerSession()
+    session.options.evaluation.workspace_use_distributed = false
+    svg_and_png = """
+    begin
+        struct Drawing end
+        Base.show(io::IO, ::MIME"image/svg+xml", ::Drawing) = write(io, "<svg/>")
+        Base.show(io::IO, ::MIME"image/png", ::Drawing) = write(io, UInt8[0x89, 0x50, 0x4e, 0x47])
+        struct Sketch end
+        Base.show(io::IO, ::MIME"image/svg+xml", ::Sketch) = write(io, "<svg/>")
+        struct Broken end
+        Base.show(io::IO, ::MIME"image/svg+xml", ::Broken) = write(io, "<svg/>")
+        Base.show(io::IO, ::MIME"image/png", ::Broken) = error("no ink")
+    end"""
+    nb = Pluto.Notebook(Pluto.Cell.([svg_and_png, "Drawing()", "Sketch()", "Broken()", "1 + 1"]))
+    router = Pluto.http_router_for(session)
+    function figure(cell; query="")
+        r = router(Pluto.HTTP.Request("GET", "/api/v1/notebook/figure?id=$(nb.notebook_id)&cell=$(cell.cell_id)$(query)"))
+        r.status, Pluto.HTTP.header(r, "Content-Type"), r.body isa Vector{UInt8} ? r.body : Vector{UInt8}(r.body)
+    end
+    session.notebooks[nb.notebook_id] = nb
+    _, drawing, sketch, broken, number = nb.cells
+
+    # not run yet: said, and no process is started to look at it
+    @test figure(drawing; query="&as=png")[1] == 409
+    @test Pluto.WorkspaceManager.get_workspace((session, nb); allow_creation=false) === nothing
+
+    Pluto.update_run!(session, nb, nb.cells)
+    @test !any(c -> c.errored, nb.cells)
+    @test figure(drawing) == (200, "image/svg+xml", codeunits("<svg/>"))   # as before, unless it is asked for
+    @test figure(drawing; query="&as=shown")[2] == "image/svg+xml"
+    @test figure(drawing; query="&as=png") == (200, "image/png", UInt8[0x89, 0x50, 0x4e, 0x47])
+    @test string(drawing.output.mime) == "image/svg+xml"                  # what the cell shows is left alone
+    status, _, body = figure(sketch; query="&as=png")
+    @test status == 415 && occursin("Sketch", String(copy(body)))
+    status, _, body = figure(broken; query="&as=png")
+    @test status == 500 && occursin("no ink", String(copy(body)))
+    @test figure(number; query="&as=png")[1] == 415 && figure(number)[1] == 415
+
+    # an output kept from an earlier session: its value is not in this process
+    drawing.workspace_cold = true
+    status, _, body = figure(drawing; query="&as=png")
+    @test status == 409 && occursin("station run", String(copy(body)))
+    Pluto.WorkspaceManager.unmake_workspace((session, nb); verbose=false)
+end
+
 @testset "station: the note in AGENTS.md is three lines, and an old long one becomes it" begin
     block = Pluto._agents_block()
     @test occursin("station guide", block) && count(==('\n'), block) < 12

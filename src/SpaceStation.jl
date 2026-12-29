@@ -43,12 +43,19 @@ function _resolved_dir(key::String, dir)
         get!(() -> String(dir), _resolved_dirs, key)
     end
 end
+"Like `joinpath`, but throw an `ArgumentError` if the result is outside of `root`."
+function joinpathsafe(root, xs...)
+    result = normpath(joinpath(root, xs...))
+    # `joinpath(_, "")` adds a trailing separator, so that `sample` does not contain `sample-other`.
+    startswith(joinpath(result, ""), normpath(joinpath(root, ""))) || throw(ArgumentError("Path is outside of $(root)"))
+    result
+end
 function project_relative_path(root, xs...)
-    root == joinpath("src", "runner") ? joinpath(_resolved_dir("runner", RUNNER_DIR), xs...) :
-    root == "frontend-dist" && frontend_dist_exists ? joinpath(_resolved_dir("frontend-dist", FRONTEND_DIST_DIR), xs...) :
-    root == "frontend" ? joinpath(_resolved_dir("frontend", FRONTEND_DIR), xs...) :
-    root == "sample" ? joinpath(_resolved_dir("sample", SAMPLE_DIR), xs...) :
-        normpath(joinpath(_resolved_dir("pkgdir", pkgdir(Pluto)), root, xs...))
+    root == joinpath("src", "runner") ? joinpathsafe(_resolved_dir("runner", RUNNER_DIR), xs...) :
+    root == "frontend-dist" && frontend_dist_exists ? joinpathsafe(_resolved_dir("frontend-dist", FRONTEND_DIST_DIR), xs...) :
+    root == "frontend" ? joinpathsafe(_resolved_dir("frontend", FRONTEND_DIR), xs...) :
+    root == "sample" ? joinpathsafe(_resolved_dir("sample", SAMPLE_DIR), xs...) :
+        joinpathsafe(joinpath(_resolved_dir("pkgdir", pkgdir(Pluto)), root), xs...)
 end
 
 import Pkg
@@ -61,7 +68,7 @@ const PLUTO_VERSION_STR = "v$(string(PLUTO_VERSION))"
 # line of every saved notebook instead of SpaceStation's own version: nothing reads that line back, and
 # writing ours made a notebook shared with plain Pluto flip it (`# v1.0.3` ⇄ `# v0.6.1`) on every save,
 # a diff in git that meant nothing. Bump it when merging a newer upstream release.
-const PLUTO_UPSTREAM_VERSION_STR = "v1.1.0"
+const PLUTO_UPSTREAM_VERSION_STR = "v1.1.2"
 const JULIA_VERSION_STR = "v$(string(VERSION))"
 
 import PlutoDependencyExplorer: PlutoDependencyExplorer, TopologicalOrder, NotebookTopology, ExprAnalysisCache, ImmutableVector, ExpressionExplorerExtras, topological_order, all_cells, disjoint, where_assigned, where_referenced
