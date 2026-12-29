@@ -631,6 +631,22 @@ function format_fetch_in_workspace(
     end
 end
 
+"""
+The value of a cell as a PNG, drawn by the notebook's process: see `PlutoRunner.png_of_cell` for what
+is returned. `(:not_run, "")` when the notebook has no process; none is started. Waits for a cell that
+is running.
+"""
+function png_in_workspace(session_notebook::SN, cell_id::UUID)::Tuple{Symbol,Union{String,Vector{UInt8}}}
+    workspace = get_workspace(session_notebook; allow_creation=false)
+    workspace === nothing && return (:not_run, "")
+
+    withtoken(workspace.dowork_token) do
+        Malt.remote_eval_fetch(workspace.worker, quote
+            PlutoRunner.png_of_cell($cell_id, getfield(Main, $(QuoteNode(workspace.module_name))))
+        end)
+    end
+end
+
 function collect_soft_definitions(session_notebook::SN, modules::Set{Expr})
     workspace = get_workspace(session_notebook)
 

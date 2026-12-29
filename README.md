@@ -212,7 +212,7 @@ station show nb.jl --cell <id>      # bring a cell in front of you
 station check nb.jl                 # is the file still a notebook that opens and can run? runs nothing
 station status nb.jl                # each cell: stale, cold, errored, or its output
 station run    nb.jl --stale        # run what is out of date; exit code 1 if a cell errors
-station output nb.jl --cell <id>    # one cell's full output (figure: its image, as a file)
+station output nb.jl --cell <id>    # one cell's full output (figure: its image, as a file; --png for a PNG)
 station guide                       # what an agent reads when it needs to know more
 ```
 

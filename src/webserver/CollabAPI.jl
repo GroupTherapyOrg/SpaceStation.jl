@@ -639,16 +639,37 @@ function _api_heavy_outputs_note(notebook::Notebook)::String
     "outputs: $(human_bytes(total))$(named). A browser downloads all of it before it shows a cell, so the notebook opens slowly, and past a few hundred MB not at all: show a small preview in the cell and keep the full figure in a file (`station guide run`)."
 end
 
-function _api_cell_text_line(notebook::Notebook, i::Integer, cell::Cell)::String
-    flag_str = _api_cell_state(cell)
-    first_line = first(split(cell.code, '\n'; limit=2))
-    out_first = first(split(_text_representation(cell), '\n'; limit=2))
-    bytes = output_bytes(cell)
-    weight = bytes >= HEAVY_OUTPUT_BYTES ? " [$(human_bytes(bytes))]" : ""
-    "[$i] $(cell.cell_id) $flag_str\n    code: $first_line\n    output: $out_first$weight"
+"How many lines of a cell's output a digest shows, unless it is asked for another number (`station status --lines`)."
+const DIGEST_LINES = 5
+"…and how many characters, per line it may show: one line can be a whole page of HTML."
+const DIGEST_CHARS_PER_LINE = 200
+
+"""
+The start of an output, for a list of cells: its first `lines` lines that are not blank, and how many
+more there are. One line was not enough to know what happened: an error often says its name on the
+first and what went wrong on the next, and a struct's first line can be its type and nothing else.
+"""
+function _api_output_digest(text::AbstractString, lines::Integer=DIGEST_LINES)::String
+    all_lines = [rstrip(l) for l in eachsplit(text, '\n') if !isempty(strip(l))]
+    shown = join(first(all_lines, lines), '\n')
+    limit = lines * DIGEST_CHARS_PER_LINE
+    length(shown) > limit && (shown = first(shown, limit) * "…")
+    more = length(all_lines) - count('\n', shown) - 1
+    more > 0 && (shown *= "\n… $(more) more $(more == 1 ? "line" : "lines")")
+    shown
 end
 
-function _api_notebook_text(notebook::Notebook, session::ServerSession)::String
+function _api_cell_text_line(notebook::Notebook, i::Integer, cell::Cell; lines::Integer=DIGEST_LINES, note::String="")::String
+    flag_str = _api_cell_state(cell)
+    first_line = first(split(cell.code, '\n'; limit=2))
+    bytes = output_bytes(cell)
+    weight = bytes >= HEAVY_OUTPUT_BYTES ? " [$(human_bytes(bytes))]" : ""
+    # the lines after the first stand under it, so that none can be read as the next cell's
+    output = replace(_api_output_digest(_text_representation(cell), lines), "\n" => "\n            ")
+    "[$i] $(cell.cell_id) $flag_str$note\n    code: $first_line\n    output: $output$weight"
+end
+
+function _api_notebook_text(notebook::Notebook, session::ServerSession; lines::Integer=DIGEST_LINES)::String
     n_stale = count(c -> c.stale, notebook.cells)
     n_cold = count(c -> c.workspace_cold, notebook.cells)
     n_off = count(_api_cell_is_off, notebook.cells)
@@ -661,7 +682,7 @@ function _api_notebook_text(notebook::Notebook, session::ServerSession)::String
     """
     heavy = _api_heavy_outputs_note(notebook)
     isempty(heavy) || (header *= heavy * "\n")
-    body = join((_api_cell_text_line(notebook, i, c) for (i, c) in enumerate(notebook.cells)), "\n")
+    body = join((_api_cell_text_line(notebook, i, c; lines) for (i, c) in enumerate(notebook.cells)), "\n")
     header * "\n" * body * "\n"
 end
 
@@ -766,6 +787,21 @@ function _close_notebook_in_child(s, path::AbstractString)
     nothing
 end
 
+"A cell's value drawn as a PNG by the notebook's process, as a response. Never starts a process: a notebook that has none (Safe Preview, a dead worker) is not made to run by looking at it."
+function _api_figure_as_png(session::ServerSession, notebook::Notebook, cell::Cell)::HTTP.Response
+    not_run = "cell $(cell.cell_id) has not run in this process, which would have to draw the PNG: run it first (`station run … --cell $(cell.cell_id)`)"
+    (cell.workspace_cold || !will_run_code(notebook)) && return _api_error(409, not_run, true)
+    kind, result = try
+        WorkspaceManager.png_in_workspace((session, notebook), cell.cell_id)
+    catch e
+        return _api_error(500, "the notebook's process could not draw a PNG of cell $(cell.cell_id): $(sprint(showerror, e))", true)
+    end
+    kind === :png ? HTTP.Response(200, ["Content-Type" => "image/png"], result) :
+    kind === :not_run ? _api_error(409, not_run, true) :
+    kind === :failed ? _api_error(500, "drawing cell $(cell.cell_id) as a PNG failed: $(result)", true) :
+    _api_error(415, "cell $(cell.cell_id) cannot be drawn as a PNG: its value is a $(result), which has no `show` method for image/png", true)
+end
+
 function register_collab_api!(router, session::ServerSession)
 
     function serve_api_notebooks(request::HTTP.Request)
@@ -791,6 +827,9 @@ function register_collab_api!(router, session::ServerSession)
         fmt_text = _api_wants_text(query)
         notebook = _api_notebook_from_query(session, query)
         notebook === nothing && return _api_error(404, "notebook not found — is it open in this server? (pass ?path=/abs/path.jl or ?id=<uuid>)", fmt_text)
+        # how much of each output the text shows; the JSON has all of it
+        lines = something(tryparse(Int, get(query, "lines", string(DIGEST_LINES))), 0)
+        1 <= lines <= 9999 || return _api_error(400, "lines must be a number from 1 to 9999", fmt_text)
         # Sync from disk BEFORE reporting, so `status` reflects the current file — not whatever the
         # in-memory notebook was before the background watcher's ~0.4s debounce caught up. This makes
         # the agent flow deterministic: edit the .jl, then `status` immediately shows the right cells
@@ -807,7 +846,7 @@ function register_collab_api!(router, session::ServerSession)
             end
         end
         if fmt_text
-            HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], _api_notebook_text(notebook, session))
+            HTTP.Response(200, ["Content-Type" => "text/plain; charset=utf-8"], _api_notebook_text(notebook, session; lines))
         else
             HTTP.Response(200, ["Content-Type" => "application/json; charset=utf-8"], _api_notebook_json(notebook, session) * "\n")
         end
@@ -875,6 +914,8 @@ function register_collab_api!(router, session::ServerSession)
 
     # Read ONE cell's rendered figure as raw image bytes — opt-in (separate request), so figures
     # never bloat `status`. Only when the cell's output mime is image/* (png/svg/jpeg/…).
+    # `?as=png` asks for a PNG whatever the cell shows: many who can look at an image cannot look at
+    # an SVG, which is what Plots.jl shows itself as. The notebook's process then draws it anew.
     function serve_api_figure(request::HTTP.Request)
         query = HTTP.queryparams(HTTP.URI(request.target))
         notebook = _api_notebook_from_query(session, query)
@@ -888,7 +929,10 @@ function register_collab_api!(router, session::ServerSession)
         haskey(notebook.cells_dict, cid) || return _api_error(404, "no cell with id $(query["cell"])", true)
         cell = notebook.cells_dict[cid]
         mime = string(cell.output.mime)
-        startswith(mime, "image/") || return _api_error(415, "cell $(cell.cell_id) output is $(mime), not an image — use `status`/the cell endpoint for text & rich results", true)
+        if get(query, "as", "shown") == "png" && mime != "image/png"
+            return _api_figure_as_png(session, notebook, cell)
+        end
+        startswith(mime, "image/") || return _api_error(415, "cell $(cell.cell_id) output is $(mime), not an image — use `status`/the cell endpoint for text & rich results (or `--png`, when its value can be drawn as one)", true)
         body = cell.output.body
         bytes = body isa Vector{UInt8} ? body :
                 body isa String ? Vector{UInt8}(codeunits(body)) :
@@ -986,8 +1030,7 @@ function register_collab_api!(router, session::ServerSession)
         if fmt_text
             lines = String[]
             for (i, c) in enumerate(cells)
-                requested = cell_id(c) ∈ requested_ids ? "" : " (pulled in)"
-                push!(lines, _api_cell_text_line(notebook, i, c) * requested)
+                push!(lines, _api_cell_text_line(notebook, i, c; note=(cell_id(c) ∈ requested_ids ? "" : " (pulled in)")))
             end
             off_note = n_off == 0 ? "" : "; $(n_off) disabled, not run: a cell runs again once `disabled = true` is taken off it, or off the cell it depends on"
             heavy = _api_heavy_outputs_note(notebook)

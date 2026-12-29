@@ -49,10 +49,12 @@ station — the command of a SpaceStation workspace
 
   Running
     station status <notebook.jl> [--json]       every cell: id, state (STALE, COLD, ERRORED, …), output digest
+                       [--lines <n>]            with up to n lines of each output (default 5)
     station run <notebook.jl> --stale           run what changed and what depends on it
     station run <notebook.jl> --cell <id>…      run these cells
     station output <notebook.jl> --cell <id> [--json]     one cell's whole output
     station figure <notebook.jl> --cell <id> [--out <f>]  one cell's image, as a file
+                       [--png]                  as a PNG, whatever the cell shows it as (SVG, …)
     station interrupt <notebook.jl>             stop what is running
     station restart <notebook.jl> [--json]      a new process, everything run again (only for a dead one)
 
@@ -143,7 +145,8 @@ process_there() {
     return 1
 }
 
-# iterate live servers; prints "port<TAB>host<TAB>secret" per line.
+# iterate live servers; prints "port<TAB>host<TAB>secret<TAB>hub<TAB>workspace" per line: `hub` is
+# "true" for a workspace hub, `workspace` the folder of a workspace's own server (else "null").
 # On a shared $HOME (an HPC cluster) the directory also holds OTHER nodes' files, where a
 # dead-looking pid is not ours to delete: a stale file is removed only when its "node" is THIS host,
 # and only when its process is known to be gone (see process_there).
@@ -156,6 +159,8 @@ live_servers() {
         host=$(json_field host <"$f")
         secret=$(json_field secret <"$f")
         node=$(json_field node <"$f")
+        is_hub=$(json_field hub <"$f")
+        folder=$(json_field workspace <"$f")
         [ -n "$pid" ] && [ -n "$port" ] || continue
         [ -n "$node" ] && [ "$node" != "$me" ] && continue
         process_there "$pid"
@@ -163,7 +168,7 @@ live_servers() {
             1) [ "$node" = "$me" ] && rm -f "$f" 2>/dev/null ;;
             *)  # there, or it cannot be told: asking the server itself will tell
                 case "$host" in ""|0.0.0.0|'*') host=127.0.0.1 ;; esac
-                printf '%s\t%s\t%s\n' "$port" "$host" "$secret" ;;
+                printf '%s\t%s\t%s\t%s\t%s\n' "$port" "$host" "$secret" "${is_hub:-false}" "${folder:-null}" ;;
         esac
     done
 }
@@ -185,7 +190,7 @@ find_server_for() {
             return 0
         fi
     fi
-    while IFS="$(printf '\t')" read -r port host secret; do
+    while IFS="$(printf '\t')" read -r port host secret _; do
         [ -n "$port" ] || continue
         if has_open "http://$host:$port" "$secret" "$nb_path"; then
             printf '%s\t%s\n' "http://$host:$port" "$secret"
@@ -217,22 +222,31 @@ require_server() {
     SECRET=${found##*	}
 }
 
-# a server that can read files of this machine: the workspace's own here, else any live one
-any_server() {
+# A server that can check this file: the workspace's own here; else the live one whose workspace the
+# file is in; else any live one. Never a hub: it answers for its workspaces' servers, but reads no
+# notebook itself, and refuses.  1: no server answers · 2: only a hub does
+server_to_check() { # server_to_check <abs path>
     ss_port=${SPACESTATION_PORT:-${PLUTOSPACE_PORT:-}}
     ss_secret=${SPACESTATION_SECRET:-${PLUTOSPACE_SECRET:-}}
     if [ -n "$ss_port" ] && [ -n "$ss_secret" ]; then
         BASE="http://127.0.0.1:$ss_port"; SECRET=$ss_secret; return 0
     fi
-    while IFS="$(printf '\t')" read -r port host secret; do
-        [ -n "$port" ] || continue
-        # a hub answers for its workspaces' servers but reads no notebook itself: ask one that does
-        code=$(curl_with_secret "$secret" -s --connect-timeout 3 -G -o /dev/null -w '%{http_code}' "http://$host:$port/api/v1/notebooks" 2>/dev/null)
-        [ "$code" = 200 ] && { BASE="http://$host:$port"; SECRET=$secret; return 0; }
-    done <<EOF
-$(live_servers)
+    _sc_servers=$(live_servers); _sc_none=1
+    for _sc_pass in its-workspace any; do
+        while IFS="$(printf '\t')" read -r port host secret is_hub folder; do
+            [ -n "$port" ] || continue
+            [ "$is_hub" = true ] && { _sc_none=2; continue; }
+            # as a real path, which $1 is: a home directory is often a link to where it really is
+            [ "$folder" = null ] || folder=$(abs_path "$folder") || folder=null
+            case "$1" in "${folder%/}"/*) mine=its-workspace ;; *) mine=any ;; esac
+            [ "$mine" = "$_sc_pass" ] || continue
+            code=$(curl_with_secret "$secret" -s --connect-timeout 3 -G -o /dev/null -w '%{http_code}' "http://$host:$port/api/v1/notebooks" 2>/dev/null)
+            [ "$code" = 200 ] && { BASE="http://$host:$port"; SECRET=$secret; return 0; }
+        done <<EOF
+$_sc_servers
 EOF
-    return 1
+    done
+    return "$_sc_none"
 }
 
 cells_errored() { # cells_errored <header file>  → the number the server put in its answer's headers
@@ -376,11 +390,15 @@ case "$cmd" in
     check)
         [ $# -eq 2 ] || { err "usage: station check <notebook.jl>"; exit 2; }
         target=$(abs_path "$2"); [ -n "$target" ] && [ -f "$target" ] || { err "no such file: $2"; exit 2; }
-        any_server || {
-            err "no SpaceStation server on this machine answers, to check it with."
-            err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox."
-            exit 2
-        }
+        server_to_check "$target"
+        case $? in
+            1)  err "no SpaceStation server on this machine answers, to check it with."
+                err "If you are an agent whose commands run in a sandbox without network, that is why: ask to run \`station\` outside the sandbox."
+                exit 2 ;;
+            2)  err "SpaceStation is running, but no workspace server answers, to check it with."
+                err "Open the notebook's folder in SpaceStation, and run this again."
+                exit 2 ;;
+        esac
         hdr=$(mktemp)
         request "$SECRET" GET "$BASE/api/v1/notebook/check" -D "$hdr" --data-urlencode "path=$target" || { rm -f "$hdr"; exit 2; }
         verdict=$(sed -n 's/^[Xx]-[Ss]pace[Ss]tation-[Cc]heck: *\([a-z]*\).*/\1/p' "$hdr"); rm -f "$hdr"
@@ -455,7 +473,7 @@ case "$cmd" in
         ;;
 
     servers)
-        live_servers | while IFS="$(printf '\t')" read -r port host secret; do
+        live_servers | while IFS="$(printf '\t')" read -r port host secret _; do
             # /ping (unauthenticated): a pid that is alive only proves that SOME process has it
             curl -sf --connect-timeout 2 -o /dev/null "http://$host:$port/ping" 2>/dev/null &&
                 echo "http://$host:$port"
@@ -463,7 +481,7 @@ case "$cmd" in
         ;;
 
     notebooks)
-        live_servers | while IFS="$(printf '\t')" read -r port host secret; do
+        live_servers | while IFS="$(printf '\t')" read -r port host secret _; do
             echo "# http://$host:$port"
             curl_with_secret "$secret" -sf --connect-timeout 3 -G -d "format=text" \
                 "http://$host:$port/api/v1/notebooks" 2>/dev/null || true
@@ -471,11 +489,23 @@ case "$cmd" in
         ;;
 
     status)
-        [ $# -ge 2 ] || { err "usage: station status <notebook.jl> [--json]"; exit 2; }
-        [ $# -le 3 ] && { [ $# -eq 2 ] || [ "$3" = "--json" ]; } || { err "status only accepts --json"; exit 2; }
-        require_server "$2"
-        fmt=text; [ "${3:-}" = "--json" ] && fmt=json
-        request "$SECRET" GET "$BASE/api/v1/notebook" --data-urlencode "path=$NB_PATH" -d "format=$fmt" || exit 2
+        [ $# -ge 2 ] || { err "usage: station status <notebook.jl> [--lines <n>] [--json]"; exit 2; }
+        nb=$2
+        shift 2
+        fmt=text; lines=5
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --json) fmt=json ;;
+                --lines)
+                    shift
+                    case "${1:-}" in ''|0*|*[!0-9]*|?????*) err "--lines needs a number from 1 to 9999"; exit 2 ;; esac
+                    lines=$1 ;;
+                *) err "status only accepts --lines <n> and --json"; exit 2 ;;
+            esac
+            shift
+        done
+        require_server "$nb"
+        request "$SECRET" GET "$BASE/api/v1/notebook" --data-urlencode "path=$NB_PATH" -d "format=$fmt" -d "lines=$lines" || exit 2
         ;;
 
     output)
@@ -496,14 +526,15 @@ case "$cmd" in
         ;;
 
     figure)
-        [ $# -ge 4 ] || { err "usage: station figure <notebook.jl> --cell <id> [--out <file>]"; exit 2; }
+        [ $# -ge 4 ] || { err "usage: station figure <notebook.jl> --cell <id> [--png] [--out <file>]"; exit 2; }
         require_server "$2"
         shift 2
-        cell=""; out=""
+        cell=""; out=""; as=shown
         while [ $# -gt 0 ]; do
             case "$1" in
                 --cell) shift; [ $# -gt 0 ] || { err "--cell needs an id"; exit 2; }; cell="$1" ;;
                 --out) shift; [ $# -gt 0 ] || { err "--out needs a file"; exit 2; }; out="$1" ;;
+                --png) as=png ;;
                 *) err "unknown argument: $1"; exit 2 ;;
             esac
             shift
@@ -511,7 +542,7 @@ case "$cmd" in
         [ -n "$cell" ] || { err "specify --cell <id>"; exit 2; }
         hdr=$(mktemp); tmp=$(mktemp)
         code=$(curl_with_secret "$SECRET" -s -G -D "$hdr" -o "$tmp" -w '%{http_code}' \
-            --data-urlencode "path=$NB_PATH" -d "cell=$cell" "$BASE/api/v1/notebook/figure")
+            --data-urlencode "path=$NB_PATH" -d "cell=$cell" -d "as=$as" "$BASE/api/v1/notebook/figure")
         if [ "$code" != "200" ]; then
             cat "$tmp" >&2          # the server's words for it (not an image, no such cell)
             rm -f "$hdr" "$tmp"; exit 2

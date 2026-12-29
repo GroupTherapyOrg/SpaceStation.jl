@@ -284,7 +284,7 @@ You are in a terminal of SpaceStation, a notebook IDE for Pluto.jl (reactive Jul
     station check <notebook.jl>            after you changed a notebook file: does it still open, and can it run? Runs nothing.
     station status <notebook.jl>           every cell: its id, state (stale, errored, …) and output
     station run <notebook.jl> --stale      run what changed, and what depends on it. Never the whole notebook.
-    station output <notebook.jl> --cell <id>   one cell's whole output; `figure` writes its image to a file you can look at
+    station output <notebook.jl> --cell <id>   one cell's whole output; `figure` writes its image to a file you can look at (`--png` if you cannot read SVG)
 - Before you first write to a notebook file, run `station guide notebook`: its layout has rules (cell markers, the cell order at the end, one definition per cell), and a notebook that breaks them does not open. `station guide` lists what else there is.
 - The loop that works: change the file, `station check`, `station run --stale`, read `station status`, and say what came of it.
 - `station` talks to a server on this machine (127.0.0.1). If the commands you run are sandboxed without network, it cannot reach it: ask the person for permission to run `station` outside the sandbox. Do not take that for a server that is down, and do not work around it (running the code yourself is not running the notebook they see).
@@ -387,14 +387,18 @@ const AGENT_GUIDE = Dict{String,String}(
     The notebooks here are open in a live server that the person watches in their browser. Changing
     the `.jl` marks the changed cells STALE; nothing runs by itself.
 
-      station status <notebook.jl>            every cell: id, state (STALE, COLD, ERRORED, …), a digest of its output
+      station status <notebook.jl>            every cell: id, state (STALE, COLD, ERRORED, …), the first lines of its
+                                              output (5; `--lines 20` for more)
       station run <notebook.jl> --stale       run what is stale and what depends on it. Waits. Exit 1 when a cell errored.
       station run <notebook.jl> --cell <id>   run these cells (and what depends on them)
       station output <notebook.jl> --cell <id>     one cell's whole output, not cut short
-      station figure <notebook.jl> --cell <id> [--out f.png]   its image, as a file you can look at
+      station figure <notebook.jl> --cell <id> [--png] [--out <file>]   its image, as a file you can look at
       station interrupt <notebook.jl>         stop what is running
       station restart <notebook.jl>           a new process, and everything run again
 
+    - `figure` gives the image as the cell shows it, and Plots.jl shows itself as SVG. If you can look
+      at images and not at SVG, add `--png`: the notebook's process draws the cell's value as a PNG
+      (Plots.jl and Makie can). The cell must have run in this session.
     - Never run the whole notebook to apply a change: `--stale` runs exactly what needs it.
     - `restart` is only for a process that has DIED ("Process exited", TerminatedWorkerException).
       It costs every computation in the notebook.
@@ -436,10 +440,10 @@ const AGENT_GUIDE = Dict{String,String}(
         station id [n]                              n fresh cell ids
 
       Running
-        station status <notebook.jl> [--json]       per cell: id, state, output digest
+        station status <notebook.jl> [--lines <n>] [--json]   per cell: id, state, the first lines of its output
         station run <notebook.jl> --stale | --cell <id>…
         station output <notebook.jl> --cell <id> [--json]
-        station figure <notebook.jl> --cell <id> [--out <file>]
+        station figure <notebook.jl> --cell <id> [--png] [--out <file>]
         station interrupt <notebook.jl>
         station restart <notebook.jl>
 

@@ -39,11 +39,11 @@ SpaceStation.run()        # lazy collab mode is the default
    HPC compute node, from colliding). The `bin/station` CLI uses it to find your server:
 
    ```
-   station status notebook.jl            # per-cell: stale / cold / errored / output (digest)
+   station status notebook.jl            # per-cell: stale / cold / errored / output (first 5 lines; --lines <n>)
    station run notebook.jl --stale       # run all stale cells; blocks; exit 1 on error
    station run notebook.jl --cell <id>   # run one cell (+ its stale/cold ancestors)
    station output notebook.jl --cell <id>  # read one cell's full output (status truncates; this doesn't)
-   station figure notebook.jl --cell <id>  # save one cell's rendered image to a file (PNG/SVG/…)
+   station figure notebook.jl --cell <id>  # save one cell's rendered image to a file (PNG/SVG/…; --png for a PNG always)
    station interrupt notebook.jl         # stop a running notebook
    station restart notebook.jl           # restart kernel + re-run all — recover a dead worker
    station status notebook.jl --json     # same, structured

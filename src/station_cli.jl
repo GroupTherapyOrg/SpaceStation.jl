@@ -157,10 +157,12 @@ station — the command of a SpaceStation workspace
 
   Running
     station status <notebook.jl> [--json]       every cell: id, state (STALE, COLD, ERRORED, …), output digest
+                       [--lines <n>]            with up to n lines of each output (default 5)
     station run <notebook.jl> --stale           run what changed and what depends on it
     station run <notebook.jl> --cell <id>…      run these cells
     station output <notebook.jl> --cell <id> [--json]     one cell's whole output
     station figure <notebook.jl> --cell <id> [--out <f>]  one cell's image, as a file
+                       [--png]                  as a PNG, whatever the cell shows it as (SVG, …)
     station interrupt <notebook.jl>             stop what is running
     station restart <notebook.jl> [--json]      a new process, everything run again (only for a dead one)
 
@@ -171,13 +173,18 @@ station — the command of a SpaceStation workspace
 Exit codes: 0 fine · 1 a cell errored, or `check` found a problem · 2 no server, not open, bad usage
 """
 
-# Parse `--cell <id>` (repeatable), `--json`, `--out <f>`, `--stale` out of a tail arg list.
+# Parse `--cell <id>` (repeatable), `--json`, `--out <f>`, `--stale`, `--lines <n>`, `--png` out of a tail arg list.
 function _station_flags(rest::Vector{String})
-    fmt = "text"; cells = String[]; out = ""; stale = false; i = 1
+    fmt = "text"; cells = String[]; out = ""; stale = false; lines = 0; png = false; i = 1
     while i <= length(rest)
         a = rest[i]
         if a == "--json"; fmt = "json"
         elseif a == "--stale"; stale = true
+        elseif a == "--png"; png = true
+        elseif a == "--lines"
+            i += 1
+            lines = i <= length(rest) ? something(tryparse(Int, rest[i]), 0) : 0
+            1 <= lines <= 9999 || (println(stderr, "station: --lines needs a number from 1 to 9999"); exit(2))
         elseif a == "--cell"; i += 1; i <= length(rest) && push!(cells, rest[i])
         elseif a == "--out"; i += 1; i <= length(rest) && (out = rest[i])
         else
@@ -185,7 +192,7 @@ function _station_flags(rest::Vector{String})
         end
         i += 1
     end
-    (; fmt, cells, out, stale)
+    (; fmt, cells, out, stale, lines, png)
 end
 
 _station_errored(r) = something(tryparse(Int,
@@ -357,11 +364,13 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
     length(args) >= 2 || (println(stderr, "station: usage: station $cmd <notebook.jl> …"); return 2)
     base, secret, nbp = _station_require_server(args[2], cwd)
     f = _station_flags(args[3:end])
+    (f.lines > 0 && cmd != "status") && (println(stderr, "station: --lines is for status"); return 2)
+    (f.png && cmd != "figure") && (println(stderr, "station: --png is for figure"); return 2)
 
     if cmd == "status"
         (!isempty(f.cells) || !isempty(f.out) || f.stale) &&
-            (println(stderr, "station: status only accepts --json"); return 2)
-        r = _station_get(base, "/api/v1/notebook"; query=Dict("path" => nbp, "format" => f.fmt, "secret" => secret))
+            (println(stderr, "station: status only accepts --lines <n> and --json"); return 2)
+        r = _station_get(base, "/api/v1/notebook"; query=Dict("path" => nbp, "format" => f.fmt, "lines" => string(f.lines > 0 ? f.lines : DIGEST_LINES), "secret" => secret))
         r.status == 200 || (println(stderr, "request failed ($(r.status))"); return 2)
         print(String(r.body)); return 0
 
@@ -374,8 +383,8 @@ function station_cli_main(args::Vector{String}, cwd::String)::Int
 
     elseif cmd == "figure"
         length(f.cells) == 1 && !f.stale ||
-            (println(stderr, "station: figure needs exactly one --cell <id> and optional --out <file>"); return 2)
-        r = _station_get(base, "/api/v1/notebook/figure"; query=Dict("path" => nbp, "cell" => f.cells[1], "secret" => secret))
+            (println(stderr, "station: figure needs exactly one --cell <id>, and optional --png and --out <file>"); return 2)
+        r = _station_get(base, "/api/v1/notebook/figure"; query=Dict("path" => nbp, "cell" => f.cells[1], "as" => (f.png ? "png" : "shown"), "secret" => secret), readtimeout=0) # (a PNG waits for a cell that is running)
         if r.status != 200
             print(stderr, String(r.body)); return 2
         end

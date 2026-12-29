@@ -92,6 +92,29 @@ end
 
 
 """
+The value that a cell last had, as a PNG, whatever MIME type the cell is displayed with. One of
+- `(:png, bytes)`
+- `(:not_run, "")`: the cell has no value in this process
+- `(:not_showable, type)`: there is no PNG of a value of this type
+- `(:failed, message)`: its `show` method threw
+"""
+function png_of_cell(cell_id::UUID, workspace::Module=Main)::Tuple{Symbol,Union{String,Vector{UInt8}}}
+    haskey(cell_results, cell_id) || return (:not_run, "")
+    val = cell_results[cell_id]
+    mime = MIME"image/png"()
+    try
+        pluto_showable(mime, val) || return (:not_showable, string(typeof(val)))
+        buffer = IOBuffer()
+        show(IOContext(buffer, IOContext(default_iocontext, :module => workspace)), mime, val)
+        (:png, take!(buffer))
+    catch ex
+        ex isa InterruptException && rethrow()
+        (:failed, sprint(try_showerror, ex))
+    end
+end
+
+
+"""
 Format `val` using the richest possible output, return formatted string and used MIME type.
 
 See [`allmimes`](@ref) for the ordered list of supported MIME types.
