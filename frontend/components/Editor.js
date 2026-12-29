@@ -959,9 +959,6 @@ all patches: ${JSON.stringify(patches, null, 1)}
                 })
             } catch (e) {}
 
-            // SpaceStation: no remote availability ping — the installed app makes zero external requests.
-            // (Upstream's check_access lets fonsp.com remotely disable hijacked Pluto instances.)
-
             // @ts-ignore
             window.version_info = this.client.version_info // for debugging
             // @ts-ignore
